@@ -126,11 +126,11 @@ Spec: [`docs/superpowers/specs/2026-10-28-modlists-design.md`](docs/superpowers/
 
 Decisão do usuário: corrigir depois da Fase 5. A queda ao reiniciar no mesmo processo saiu daqui: foi corrigida na Fase 5 (confirmação manual pendente, [checklist](docs/testing/phase5-manual-checklist.md)). Detalhes e diagnóstico em [`STATE.md` → Pendências por fase](STATE.md#pendências-por-fase) ("Testes manuais de 2026-10-24").
 
-- Queda em `TutorialControl::lockUI` (tutorial).
+- Queda em `TutorialControl::lockUI` (tutorial): investigada em 2026-11-21, não reproduzida num caminho real; sem correção.
 - Helper travado (4c.2, item 3): a interface trava num `statx` dentro do mount.
 - Baldur's Gate 3: versão nativa não reconhecida; save com acento no nome não gravado pelo MO2; ordem de carga sem o LSLib.
 - Foco do jogo no KDE Wayland (hoje, uma regra de janela do KWin).
-- Log do `mo2-vfs` cheio de `ioctl` não implementados.
+- ~~Log do `mo2-vfs` cheio de `ioctl` não implementados.~~ Corrigido na v2.5.2.5 (`ENOTTY` sem aviso).
 - Pandora (janela) e BodySlide (prévia preta): diagnosticar.
 - NieR:Automata: reconhecer a estrutura dos mods (proposta ao upstream).
 
