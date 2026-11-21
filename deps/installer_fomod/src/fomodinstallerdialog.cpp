@@ -76,13 +76,29 @@ bool PagesDescending(QGroupBox* LHS, QGroupBox* RHS)
   return LHS->title() > RHS->title();
 }
 
+QString fomodExtractionRoot(const QStringList& extracted, const QStringList& inArchive)
+{
+  for (qsizetype i = 0; i < extracted.size() && i < inArchive.size(); ++i) {
+    const QString path = QDir::fromNativeSeparators(extracted[i]);
+    QString relative   = inArchive[i];
+    relative.replace('\\', '/');
+
+    if (!relative.isEmpty() && path.endsWith("/" + relative)) {
+      return path.left(path.size() - relative.size() - 1);
+    }
+  }
+
+  return QDir::tempPath();
+}
+
 FomodInstallerDialog::FomodInstallerDialog(
     InstallerFomod* installer, const GuessedValue<QString>& modName,
     const QString& fomodPath,
     const std::function<MOBase::IPluginList::PluginStates(const QString&)>& fileCheck,
     QWidget* parent)
     : QDialog(parent), ui(new Ui::FomodInstallerDialog), m_Installer(installer),
-      m_ModName(modName), m_ModID(-1), m_FomodPath(fomodPath), m_Manual(false),
+      m_ModName(modName), m_ModID(-1), m_FomodPath(fomodPath),
+      m_ExtractionRoot(QDir::tempPath()), m_Manual(false),
       m_FileCheck(fileCheck), m_FileSystemItemSequence()
 {
   ui->setupUi(this);
@@ -241,7 +257,7 @@ void FomodInstallerDialog::readXml(QFile& file,
 
 void FomodInstallerDialog::readInfoXml()
 {
-  QFile file(QDir::tempPath() + "/" + m_FomodPath + "/fomod/info.xml");
+  QFile file(m_ExtractionRoot + "/" + m_FomodPath + "/fomod/info.xml");
 
   // We don't need a info.xml file, so we just return if we cannot open it:
   if (!file.open(QIODevice::ReadOnly)) {
@@ -252,7 +268,7 @@ void FomodInstallerDialog::readInfoXml()
 
 void FomodInstallerDialog::readModuleConfigXml()
 {
-  QFile file(QDir::tempPath() + "/" + m_FomodPath + "/fomod/ModuleConfig.xml");
+  QFile file(m_ExtractionRoot + "/" + m_FomodPath + "/fomod/ModuleConfig.xml");
   if (!file.open(QIODevice::ReadOnly)) {
     throw Exception(tr("%1 missing.").arg(file.fileName()));
   }
@@ -267,7 +283,7 @@ void FomodInstallerDialog::initData(IOrganizer* moInfo)
   readInfoXml();
 
   QString screenshotPath =
-      QDir::tempPath() + "/" + m_FomodPath + "/fomod/screenshot.png";
+      m_ExtractionRoot + "/" + m_FomodPath + "/fomod/screenshot.png";
   if (!QImage(screenshotPath).isNull()) {
     ui->screenshotLabel->setScalableResource(screenshotPath);
     ui->screenshotExpand->setVisible(false);
@@ -653,7 +669,7 @@ void FomodInstallerDialog::highlightControl(QAbstractButton* button)
   if (screenshotName.isValid()) {
     QString screenshotFileName = screenshotName.toString();
     if (!screenshotFileName.isEmpty()) {
-      QString temp = QDir::tempPath() + "/" + m_FomodPath + "/" +
+      QString temp = m_ExtractionRoot + "/" + m_FomodPath + "/" +
                      QDir::fromNativeSeparators(screenshotFileName);
       ui->screenshotLabel->setScalableResource(temp);
       ui->screenshotExpand->setVisible(true);
@@ -1910,7 +1926,7 @@ void FomodInstallerDialog::on_screenshotExpand_clicked()
       continue;
     }
 
-    QString temp = QDir::tempPath() + "/" + m_FomodPath + "/" +
+    QString temp = m_ExtractionRoot + "/" + m_FomodPath + "/" +
                    QDir::fromNativeSeparators(screenshotFileName);
     carouselImages.push_back(std::pair<QString, QString>(choice->text(), temp));
 

@@ -1,18 +1,15 @@
 #ifndef PRIVATETEMP_LINUX_H
 #define PRIVATETEMP_LINUX_H
 
-#include <QProcessEnvironment>
 #include <QString>
 #include <QtGlobal>
 
-#include <optional>
-
-// a private temporary directory for the whole process on Linux (spec of the v2.5.2.5
-// fixes, section 5.2): /tmp is shared by every user and the extraction of archives
-// (InstallationManager, installer_fomod, LOOT, Python plugins through tempfile) writes
-// predictable names in QDir::tempPath(); TMPDIR points to a directory of mode 0700
-// instead, so that all of them use it without changing any plugin. Programs started
-// with Run get the original TMPDIR back (restoreOriginal()).
+// a private temporary directory on Linux for the extraction of archives (spec of the
+// v2.5.2.5 fixes, section 5.2, approach B): /tmp is shared by every user, and the files
+// that InstallationManager extracts for the installers (and installer_fomod reads back)
+// had predictable names there. The directory is mo2-XXXXXX of mode 0700 in TMPDIR (or
+// /tmp); TMPDIR itself is not changed, so QDir::tempPath(), Python plugins and every
+// program started by Mod Organizer keep the usual temporary directory.
 namespace privatetemp
 {
 // creates `base`/mo2-XXXXXX (mkdtemp, mode 0700) with an owner.pid file holding `pid`;
@@ -24,21 +21,15 @@ QString setUp(const QString& base, qint64 pid);
 // user, with a living owner and symbolic links are kept
 void cleanStale(const QString& base);
 
-// once per process (later calls do nothing): remembers the original TMPDIR, cleans the
-// stale directories of its base (the original TMPDIR, or /tmp), sets up the private
-// directory, points TMPDIR to it and removes it at a normal exit; on a failure TMPDIR
-// is left as it was. Must run after the single-instance check (MOMultiProcess), whose
-// lock and socket live in the shared temporary directory.
+// once per process (later calls, as in a restart in the same process, do nothing):
+// cleans the stale directories of TMPDIR (or /tmp), sets up the private directory and
+// removes it at a normal exit (only in this process, not in a forked child); TMPDIR is
+// left as it is
 void install();
 
-// puts the original TMPDIR back in `env` (or removes it if it was not set); does
-// nothing when install() did not change TMPDIR
-void restoreOriginal(QProcessEnvironment& env);
-
-// for the tests: an original TMPDIR as if install() had run (nullopt: it was not set),
-// and back to the state before install()
-void setOriginalForTesting(std::optional<QString> original);
-void resetForTesting();
+// the private directory, or QDir::tempPath() (with a warning, logged once) when
+// install() did not run or failed
+QString path();
 }  // namespace privatetemp
 
 #endif  // PRIVATETEMP_LINUX_H

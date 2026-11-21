@@ -3,7 +3,6 @@
 
 #include <QDir>
 #include <QFile>
-#include <QProcessEnvironment>
 #include <QString>
 
 #include <gtest/gtest.h>
@@ -104,31 +103,9 @@ TEST(PrivateTemp, CleanStaleRemovesOnlyDeadOwners)
   EXPECT_TRUE(fs::exists(other.path() / "target" / "owner.pid"));
 }
 
-TEST(PrivateTemp, RestoreOriginal)
-{
-  QProcessEnvironment env;
-  env.insert("TMPDIR", "/tmp/mo2-abcdef");
-  env.insert("OTHER", "1");
-
-  privatetemp::setOriginalForTesting(QStringLiteral("/var/tmp/user"));
-  privatetemp::restoreOriginal(env);
-  EXPECT_EQ(env.value("TMPDIR"), "/var/tmp/user");
-  EXPECT_EQ(env.value("OTHER"), "1");
-
-  env.insert("TMPDIR", "/tmp/mo2-abcdef");
-  privatetemp::setOriginalForTesting(std::nullopt);
-  privatetemp::restoreOriginal(env);
-  EXPECT_FALSE(env.contains("TMPDIR"));
-
-  // nothing installed: the environment is left as it is
-  env.insert("TMPDIR", "/somewhere");
-  privatetemp::resetForTesting();
-  privatetemp::restoreOriginal(env);
-  EXPECT_EQ(env.value("TMPDIR"), "/somewhere");
-}
-
-// install() in a child process: TMPDIR and QDir::tempPath() point to the new directory,
-// a second call changes nothing, and a normal exit removes the directory
+// install() in a child process: path() is a new mo2-* directory of the original
+// TMPDIR, TMPDIR and QDir::tempPath() are left as they were, a second call changes
+// nothing, and a normal exit removes the directory
 TEST(PrivateTemp, InstallInAChild)
 {
   TempDir base;
@@ -138,16 +115,13 @@ TEST(PrivateTemp, InstallInAChild)
   if (pid == 0) {
     ::setenv("TMPDIR", base.path().c_str(), 1);
     privatetemp::install();
-    const auto first = QDir::tempPath();
+    const auto first = privatetemp::path();
     privatetemp::install();
 
-    QProcessEnvironment env;
-    env.insert("TMPDIR", first);
-    privatetemp::restoreOriginal(env);
-
     std::ofstream(result) << first.toStdString() << "\n"
+                          << privatetemp::path().toStdString() << "\n"
+                          << qgetenv("TMPDIR").toStdString() << "\n"
                           << QDir::tempPath().toStdString() << "\n"
-                          << env.value("TMPDIR").toStdString() << "\n"
                           << (fs::is_directory(first.toStdString()) ? "dir" : "none")
                           << "\n";
     std::exit(0);
@@ -159,17 +133,37 @@ TEST(PrivateTemp, InstallInAChild)
   ASSERT_EQ(WEXITSTATUS(status), 0);
 
   std::ifstream in(result);
-  std::string first, second, restored, kind;
+  std::string first, second, env, temp, kind;
   std::getline(in, first);
   std::getline(in, second);
-  std::getline(in, restored);
+  std::getline(in, env);
+  std::getline(in, temp);
   std::getline(in, kind);
 
   EXPECT_EQ(first.rfind((base.path() / "mo2-").string(), 0), 0u) << first;
   EXPECT_EQ(second, first);
-  EXPECT_EQ(restored, base.path().string());
+  EXPECT_EQ(env, base.path().string()) << "TMPDIR of the process changed";
+  EXPECT_EQ(temp, base.path().string()) << "QDir::tempPath() changed";
   EXPECT_EQ(kind, "dir");
   EXPECT_FALSE(fs::exists(first)) << "removed at exit";
+}
+
+// without install() (or when it failed), path() is the shared temporary directory
+TEST(PrivateTemp, PathWithoutInstallIsTheTemporaryDirectory)
+{
+  TempDir base;
+  const auto result = base.path() / "result.txt";
+
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    ::setenv("TMPDIR", base.path().c_str(), 1);
+    std::ofstream(result) << privatetemp::path().toStdString() << "\n";
+    std::exit(0);
+  }
+
+  int status = 0;
+  ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+  EXPECT_EQ(slurp(result), base.path().string());
 }
 
 // a child forked after install() that exits with exit() (atexit handlers run in it too)
@@ -183,7 +177,7 @@ TEST(PrivateTemp, ForkedChildDoesNotRemoveTheDirectory)
   if (pid == 0) {
     ::setenv("TMPDIR", base.path().c_str(), 1);
     privatetemp::install();
-    const auto dir = QDir::tempPath().toStdString();
+    const auto dir = privatetemp::path().toStdString();
 
     const pid_t grandchild = ::fork();
     if (grandchild == 0) {

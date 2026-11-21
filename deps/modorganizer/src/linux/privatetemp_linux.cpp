@@ -24,10 +24,8 @@ namespace privatetemp
 {
 namespace
 {
-  // set once install() changed TMPDIR: the original value, nullopt when it was unset
-  bool g_installed = false;
-  std::optional<QString> g_original;
   // the private directory, removed at exit by the process that created it
+  QString g_path;
   std::string g_dir;
   pid_t g_owner = 0;
 
@@ -169,54 +167,37 @@ void install()
   }
   done = true;
 
-  std::optional<QString> original;
-  if (qEnvironmentVariableIsSet("TMPDIR")) {
-    original = qEnvironmentVariable("TMPDIR");
-  }
-
-  const QString base =
-      (original && !original->isEmpty()) ? *original : QStringLiteral("/tmp");
+  const QString tmpdir = qEnvironmentVariable("TMPDIR");
+  const QString base   = tmpdir.isEmpty() ? QStringLiteral("/tmp") : tmpdir;
 
   cleanStale(base);
 
   const auto dir = setUp(base, ::getpid());
   if (dir.isEmpty()) {
-    // the shared directory, as before
+    // path() falls back to the shared directory
     return;
   }
 
-  g_dir       = QFile::encodeName(dir).toStdString();
-  g_owner     = ::getpid();
-  g_original  = original;
-  g_installed = true;
-  qputenv("TMPDIR", QFile::encodeName(dir));
+  g_path  = dir;
+  g_dir   = QFile::encodeName(dir).toStdString();
+  g_owner = ::getpid();
   std::atexit(removeAtExit);
 
-  MOBase::log::debug("private temporary directory: {}", dir);
+  MOBase::log::debug("private temporary directory for extraction: {}", dir);
 }
 
-void restoreOriginal(QProcessEnvironment& env)
+QString path()
 {
-  if (!g_installed) {
-    return;
+  if (!g_path.isEmpty()) {
+    return g_path;
   }
 
-  if (g_original) {
-    env.insert(QStringLiteral("TMPDIR"), *g_original);
-  } else {
-    env.remove(QStringLiteral("TMPDIR"));
+  static bool warned = false;
+  if (!warned) {
+    warned = true;
+    MOBase::log::warn("no private temporary directory, extracting to {}",
+                      QDir::tempPath());
   }
-}
-
-void setOriginalForTesting(std::optional<QString> original)
-{
-  g_installed = true;
-  g_original  = std::move(original);
-}
-
-void resetForTesting()
-{
-  g_installed = false;
-  g_original.reset();
+  return QDir::tempPath();
 }
 }  // namespace privatetemp

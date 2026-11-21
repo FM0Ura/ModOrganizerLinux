@@ -251,15 +251,24 @@ InstallerFomod::install(GuessedValue<QString>& modName,
   }
 
   auto installerFiles = buildFomodTree(tree);
+
+  // the dialog reads the files back from where the core extracted them
+  QStringList inArchive;
+  for (const auto& entry : installerFiles) {
+    inArchive.append(entry->path("/"));
+  }
+  const QStringList extracted = manager()->extractFiles(installerFiles);
+  m_ExtractionRoot            = fomodExtractionRoot(extracted, inArchive);
+
   if (!recorded.isEmpty()) {
-    if (manager()->extractFiles(installerFiles).size() != installerFiles.size()) {
+    if (extracted.size() != installerFiles.size()) {
       manager()->setInstallerDetail("FOMOD installer files could not be extracted");
       return IPluginInstaller::RESULT_FAILED;
     }
     return replayChoices(recorded, modName, tree, version, modID);
   }
 
-  if (manager()->extractFiles(installerFiles).size() == installerFiles.size()) {
+  if (extracted.size() == installerFiles.size()) {
     try {
       std::shared_ptr<const IFileTree> fomodTree = findFomodDirectory(tree);
 
@@ -267,6 +276,7 @@ InstallerFomod::install(GuessedValue<QString>& modName,
       FomodInstallerDialog dialog(
           this, modName, fomodPath,
           std::bind(&InstallerFomod::fileState, this, std::placeholders::_1));
+      dialog.setExtractionRoot(m_ExtractionRoot);
       dialog.initData(m_MOInfo);
       if (!dialog.getVersion().isEmpty()) {
         version = dialog.getVersion();
@@ -329,6 +339,7 @@ InstallerFomod::replayChoices(const QString& recorded, GuessedValue<QString>& mo
         this, modName, fomodTree->parent()->path(),
         std::bind(&InstallerFomod::fileState, this, std::placeholders::_1));
     dialog.setInteractive(false);
+    dialog.setExtractionRoot(m_ExtractionRoot);
     dialog.initData(m_MOInfo);
     if (!dialog.getVersion().isEmpty()) {
       version = dialog.getVersion();

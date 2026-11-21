@@ -121,10 +121,8 @@ int run(int argc, char* argv[])
   }
 
 #ifndef _WIN32
-  // the primary process: from here on the temporary files (extraction of archives,
-  // FOMOD, LOOT, Python plugins) go to a private directory; not before, because the
-  // single-instance lock and socket of MOMultiProcess live in the shared temporary
-  // directory, where a second Mod Organizer (an nxm link) looks for them
+  // the private directory where the archives are extracted for the installers; only
+  // the primary process installs mods, a second one (an nxm link) only forwards
   privatetemp::install();
 #endif
 

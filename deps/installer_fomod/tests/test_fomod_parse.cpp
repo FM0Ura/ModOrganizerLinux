@@ -130,3 +130,42 @@ int main(int argc, char** argv)
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+// the core extracts into a private directory of its own (not QDir::tempPath() on
+// Linux): the dialog reads from the root the installer derives from the extracted paths
+TEST(Fomod, ReadsFromTheExtractionRoot)
+{
+  QTemporaryDir root(QDir::homePath() + "/.mo2-fomod-test-XXXXXX");
+  ASSERT_TRUE(root.isValid());
+
+  const QDir sample(FOMOD_SAMPLE_DIR);
+  for (const char* file :
+       {"fomod/ModuleConfig.xml", "textures/option_a.dds", "textures/option_b.dds"}) {
+    const QString target = QDir(root.path()).absoluteFilePath(QString("Sample/") + file);
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    ASSERT_TRUE(QFile::copy(sample.absoluteFilePath(file), target));
+  }
+
+  FomodInstallerDialog dialog(nullptr, GuessedValue<QString>("FOMOD Sample"), "Sample",
+                              [](const QString&) {
+                                return IPluginList::STATE_MISSING;
+                              });
+  dialog.setExtractionRoot(root.path());
+  EXPECT_NO_THROW(dialog.initData(nullptr));
+  EXPECT_TRUE(dialog.hasOptions());
+}
+
+TEST(Fomod, ExtractionRootFromTheExtractedPaths)
+{
+  EXPECT_EQ(fomodExtractionRoot({"/tmp/mo2-abc123/Sample/fomod/ModuleConfig.xml"},
+                                {"Sample/fomod/ModuleConfig.xml"}),
+            "/tmp/mo2-abc123");
+  // backslashes of the file tree and native separators of the result
+  EXPECT_EQ(fomodExtractionRoot({"/tmp/mo2-abc123/A B/fomod/info.xml"},
+                                {"A B\\fomod\\info.xml"}),
+            "/tmp/mo2-abc123");
+  // nothing to derive from: the shared temporary directory, as before
+  EXPECT_EQ(fomodExtractionRoot({}, {}), QDir::tempPath());
+  EXPECT_EQ(fomodExtractionRoot({"/elsewhere/x.xml"}, {"fomod/info.xml"}),
+            QDir::tempPath());
+}
