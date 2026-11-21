@@ -19,9 +19,10 @@ e `org.modorganizer.ModOrganizer2.mo2list.desktop`; confira o `Exec=` e o
 
 ## 2. Tutorial (spec §2)
 
-A correção **não** foi feita: a queda não foi reproduzida num caminho real (ver o STATE,
-"Testes manuais de 2026-10-24", item 2). Este roteiro serve para tentar reproduzi-la; se cair,
-guarde a pilha (`coredumpctl info`).
+`lockUI`, `simulateClick` e `waitForTabOpen` agora ignoram a chamada quando a view do tutorial
+já foi descartada por `finish()` (STATE, "Testes manuais de 2026-10-24", item 2). O caminho real
+da queda não foi achado: este roteiro passa pelos candidatos. Se cair, guarde a pilha
+(`coredumpctl info`).
 
 - [ ] **Help → Tutorials → First Steps**: avance alguns passos e cancele num passo que espera
       clique. Depois troque de aba na janela principal. Esperado: o MO2 não cai.
