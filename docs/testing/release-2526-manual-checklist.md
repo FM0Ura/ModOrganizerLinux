@@ -40,17 +40,20 @@ da queda não foi achado: este roteiro passa pelos candidatos. Se cair, guarde a
 
 ## 4. Instalação segura (spec §5)
 
-- [ ] Instale um mod FOMOD real. Esperado: a instalação funciona, as imagens e o readme aparecem,
-      e os temporários ficam em `/tmp/mo2-XXXXXX/` (modo `drwx------`, `ls -ld /tmp/mo2-*`).
-      Feche o MO2 normalmente: a pasta some.
+A pasta privada (abordagem B) serve só à extração dos arquivos para os instaladores: o `TMPDIR`
+do processo não muda, e os plugins Python e os programas abertos pelo MO2 continuam no `/tmp`.
+
+- [ ] Instale um mod FOMOD real (com imagens e readme). Esperado: a instalação funciona, as
+      imagens e o readme aparecem, e enquanto o diálogo do FOMOD está aberto os arquivos
+      extraídos ficam em `/tmp/mo2-XXXXXX/` (`ls -ld /tmp/mo2-*` mostra `drwx------`, com um
+      `owner.pid` dentro), e não soltos em `/tmp`. Feche o MO2 normalmente: a pasta some.
 - [ ] Instale `deps/archive/tests/data/traversal.zip` como mod. Esperado: o MO2 avisa das três
       entradas recusadas (`escape-rel.txt`, `/tmp/mo2-archive-escape-abs.txt`,
       `escape-deep.txt`), o mod tem só `ok.txt` e `good/file.txt`, e não aparece nada fora da
       pasta do mod (nem `/tmp/mo2-archive-escape-abs.txt`).
 - [ ] Rode um jogo pelo MO2 e confira o `TMPDIR` do processo do jogo:
-      `tr '\0' '\n' < /proc/<pid>/environ | grep TMPDIR`. Esperado: o `TMPDIR` original da
-      sessão (ou nenhum), nunca `/tmp/mo2-*`.
-- [ ] Com o MO2 aberto, clique num link `nxm://`. Esperado: o link chega ao MO2 já aberto (a
-      instância única continua na pasta temporária compartilhada).
+      `tr '\0' '\n' < /proc/<pid>/environ | grep TMPDIR`. Esperado: o mesmo `TMPDIR` da sessão
+      (ou nenhum), como antes desta versão.
+- [ ] Com o MO2 aberto, clique num link `nxm://`. Esperado: o link chega ao MO2 já aberto.
 - [ ] Mate o MO2 (`kill -9 <pid>`) e abra-o de novo. Esperado: a pasta `/tmp/mo2-*` do processo
       morto é apagada na nova abertura.
