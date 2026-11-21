@@ -1,4 +1,4 @@
-// A private temporary directory for the whole process (privatetemp_linux.h).
+// The private directory for the extraction of archives (privatetemp_linux.h).
 
 #include "privatetemp_linux.h"
 
