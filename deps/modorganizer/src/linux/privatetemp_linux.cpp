@@ -27,15 +27,17 @@ namespace
   // set once install() changed TMPDIR: the original value, nullopt when it was unset
   bool g_installed = false;
   std::optional<QString> g_original;
-  // the private directory, removed at exit
+  // the private directory, removed at exit by the process that created it
   std::string g_dir;
+  pid_t g_owner = 0;
 
   constexpr char Prefix[]    = "mo2-";
   constexpr char OwnerFile[] = "owner.pid";
 
   void removeAtExit()
   {
-    if (g_dir.empty()) {
+    // a child forked after install() runs the atexit handlers too when it calls exit()
+    if (g_dir.empty() || ::getpid() != g_owner) {
       return;
     }
     std::error_code ec;
@@ -184,6 +186,7 @@ void install()
   }
 
   g_dir       = QFile::encodeName(dir).toStdString();
+  g_owner     = ::getpid();
   g_original  = original;
   g_installed = true;
   qputenv("TMPDIR", QFile::encodeName(dir));

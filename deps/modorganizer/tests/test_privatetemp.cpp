@@ -171,3 +171,33 @@ TEST(PrivateTemp, InstallInAChild)
   EXPECT_EQ(kind, "dir");
   EXPECT_FALSE(fs::exists(first)) << "removed at exit";
 }
+
+// a child forked after install() that exits with exit() (atexit handlers run in it too)
+// must not remove the directory of the process that owns it
+TEST(PrivateTemp, ForkedChildDoesNotRemoveTheDirectory)
+{
+  TempDir base;
+  const auto result = base.path() / "result.txt";
+
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    ::setenv("TMPDIR", base.path().c_str(), 1);
+    privatetemp::install();
+    const auto dir = QDir::tempPath().toStdString();
+
+    const pid_t grandchild = ::fork();
+    if (grandchild == 0) {
+      std::exit(0);
+    }
+    int status = 0;
+    ::waitpid(grandchild, &status, 0);
+
+    std::ofstream(result) << (fs::is_directory(dir) ? "kept" : "removed") << "\n";
+    std::exit(0);
+  }
+
+  int status = 0;
+  ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+  ASSERT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(slurp(result), "kept");
+}
