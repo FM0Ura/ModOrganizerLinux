@@ -154,6 +154,37 @@ bool CArchiveExtractCallback::getProperty(UInt32 index, int property, T* result)
   return true;
 }
 
+namespace
+{
+  // whether `base / relative` stays inside `base`: false for an absolute path, a path
+  // with a root name or directory (C:, \\server, /) or one whose ".." components leave
+  // `base`; "ok/../ok.txt" is inside
+  bool isInside(const std::filesystem::path& base, const std::filesystem::path& relative)
+  {
+    if (relative.is_absolute() || relative.has_root_name() ||
+        relative.has_root_directory()) {
+      return false;
+    }
+
+    const auto normalBase = base.lexically_normal();
+    const auto full       = (base / relative).lexically_normal();
+
+    auto it = full.begin();
+    for (const auto& part : normalBase) {
+      // the empty last element of a base with a trailing separator
+      if (part.empty()) {
+        continue;
+      }
+      if (it == full.end() || *it != part) {
+        return false;
+      }
+      ++it;
+    }
+
+    return true;
+  }
+}  // namespace
+
 STDMETHODIMP CArchiveExtractCallback::GetStream(UInt32 index,
                                                 ISequentialOutStream** outStream,
                                                 Int32 askExtractMode) throw()
@@ -190,8 +221,22 @@ STDMETHODIMP CArchiveExtractCallback::GetStream(UInt32 index,
     m_ProcessedFileInfo.MTimeDefined =
         getOptionalProperty(index, kpidMTime, &m_ProcessedFileInfo.MTime);
 
+    // an output path that leaves the destination is skipped with an error, the other
+    // entries are still extracted
+    auto refused = [this](const std::wstring& filename) {
+      if (isInside(m_DirectoryPath, IO::to_path(filename).make_preferred())) {
+        return false;
+      }
+      reportError(L"refusing to extract '{}': the path is outside the destination",
+                  filename);
+      return true;
+    };
+
     if (m_ProcessedFileInfo.isDir) {
       for (auto const& filename : filenames) {
+        if (refused(filename)) {
+          continue;
+        }
         auto fullpath = m_DirectoryPath / IO::to_path(filename).make_preferred();
         std::error_code ec;
         std::filesystem::create_directories(fullpath, ec);
@@ -203,6 +248,9 @@ STDMETHODIMP CArchiveExtractCallback::GetStream(UInt32 index,
       }
     } else {
       for (auto const& filename : filenames) {
+        if (refused(filename)) {
+          continue;
+        }
         auto fullProcessedPath =
             m_DirectoryPath / IO::to_path(filename).make_preferred();
         // If the filename contains a '/' we want to make the directory
@@ -226,6 +274,11 @@ STDMETHODIMP CArchiveExtractCallback::GetStream(UInt32 index,
           }
         }
         m_FullProcessedPaths.push_back(fullProcessedPath);
+      }
+
+      // every path of this entry was refused: a null stream skips it
+      if (m_FullProcessedPaths.empty()) {
+        return S_OK;
       }
 
       m_OutputFileStream = new MultiOutputStream([this](UInt32 size, UInt64) {

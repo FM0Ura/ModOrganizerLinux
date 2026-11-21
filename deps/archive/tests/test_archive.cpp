@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -363,5 +364,57 @@ TEST(ArchiveLibraryTest, MissingLibraryInvalidatesArchive)
     ::setenv("MO2_7Z_LIBRARY", saved.c_str(), 1);
   } else {
     ::unsetenv("MO2_7Z_LIBRARY");
+  }
+}
+
+// an archive can name paths outside the destination (absolute, or with ".."
+// components): those entries are skipped with an error, the others are extracted
+TEST_F(ArchiveTest, RefusesPathsOutsideTheDestination)
+{
+  const fs::path root = m_out;
+  const fs::path dest = root / "dest";
+  const fs::path abs  = "/tmp/mo2-archive-escape-abs.txt";
+  fs::create_directories(dest);
+  fs::remove(abs);
+
+  auto archive = CreateArchive();
+  ASSERT_TRUE(archive->open(widenPath(data("traversal.zip")), {}));
+  for (FileData* f : archive->getFileList()) {
+    f->addOutputFilePath(f->getArchiveFilePath());
+  }
+
+  std::vector<std::wstring> errors;
+  const bool ok = archive->extract(widenPath(dest), Archive::ProgressCallback{},
+                                   Archive::FileChangeCallback{},
+                                   [&errors](std::wstring const& e) {
+                                     errors.push_back(e);
+                                   });
+  const bool absWritten = fs::exists(abs);
+  fs::remove(abs);
+
+  // the valid entries are extracted
+  EXPECT_TRUE(ok);
+  EXPECT_EQ(slurp(dest / "good" / "file.txt"), "good");
+  EXPECT_EQ(slurp(dest / "ok.txt"), "ok");
+
+  // nothing outside the destination
+  EXPECT_FALSE(absWritten);
+  std::vector<std::string> outside;
+  for (const auto& e : fs::recursive_directory_iterator(root)) {
+    const auto rel = fs::relative(e.path(), dest);
+    if (rel.empty() || *rel.begin() == "..") {
+      outside.push_back(e.path().string());
+    }
+  }
+  EXPECT_TRUE(outside.empty()) << outside.front();
+
+  // one error for each refused entry, with its name
+  for (const wchar_t* name : {L"escape-rel.txt", L"mo2-archive-escape-abs.txt",
+                              L"escape-deep.txt"}) {
+    EXPECT_TRUE(std::any_of(errors.begin(), errors.end(),
+                            [name](const std::wstring& e) {
+                              return e.find(name) != std::wstring::npos;
+                            }))
+        << "no error for " << std::string(name, name + std::wcslen(name));
   }
 }
