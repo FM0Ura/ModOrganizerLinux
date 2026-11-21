@@ -24,6 +24,7 @@
 
 #include "../spawn.h"
 #include "posixspawn_linux.h"
+#include "privatetemp_linux.h"
 
 #include <QFile>
 #include <QMessageBox>
@@ -102,10 +103,18 @@ HANDLE startBinary(QWidget* parent, const SpawnParameters& sp)
 
   log::debug("starting '{}' {} in '{}'", program, sp.arguments, cwd);
 
+  // the TMPDIR of the session, not the private directory of Mod Organizer
+  auto env = QProcessEnvironment::systemEnvironment();
+  privatetemp::restoreOriginal(env);
+  std::vector<std::string> environment;
+  for (const auto& entry : env.toStringList()) {
+    environment.push_back(QFile::encodeName(entry).toStdString());
+  }
+
   pid_t pid   = 0;
   const int e = posixspawn::startInNewProcessGroup(
       QFile::encodeName(program).toStdString(), arguments,
-      QFile::encodeName(cwd).toStdString(), pid);
+      QFile::encodeName(cwd).toStdString(), pid, &environment);
 
   if (e != 0) {
     const auto reason = QString::fromLocal8Bit(std::strerror(e));

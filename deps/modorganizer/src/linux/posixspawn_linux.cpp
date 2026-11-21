@@ -19,8 +19,18 @@ namespace posixspawn
 
 int startInNewProcessGroup(const std::string& program,
                            const std::vector<std::string>& arguments,
-                           const std::string& workingDirectory, pid_t& pid)
+                           const std::string& workingDirectory, pid_t& pid,
+                           const std::vector<std::string>* environment)
 {
+  std::vector<char*> envp;
+  if (environment) {
+    envp.reserve(environment->size() + 1);
+    for (const auto& v : *environment) {
+      envp.push_back(const_cast<char*>(v.c_str()));
+    }
+    envp.push_back(nullptr);
+  }
+
   std::vector<char*> argv;
   argv.reserve(arguments.size() + 2);
   argv.push_back(const_cast<char*>(program.c_str()));
@@ -65,7 +75,8 @@ int startInNewProcessGroup(const std::string& program,
     e = ::posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.c_str());
   }
   if (e == 0) {
-    e = ::posix_spawn(&pid, program.c_str(), &actions, &attr, argv.data(), environ);
+    e = ::posix_spawn(&pid, program.c_str(), &actions, &attr, argv.data(),
+                      environment ? envp.data() : environ);
   }
 
   ::posix_spawn_file_actions_destroy(&actions);

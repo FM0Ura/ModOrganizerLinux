@@ -13,6 +13,7 @@
 #ifndef _WIN32
 #include "linux/appimage_linux.h"
 #include "linux/displaycheck_linux.h"
+#include "linux/privatetemp_linux.h"
 #include "linux/selfupdate_linux.h"
 #include <QProcessEnvironment>
 #endif
@@ -118,6 +119,14 @@ int run(int argc, char* argv[])
 
     return 1;
   }
+
+#ifndef _WIN32
+  // the primary process: from here on the temporary files (extraction of archives,
+  // FOMOD, LOOT, Python plugins) go to a private directory; not before, because the
+  // single-instance lock and socket of MOMultiProcess live in the shared temporary
+  // directory, where a second Mod Organizer (an nxm link) looks for them
+  privatetemp::install();
+#endif
 
   // check if the command line wants to run something right now
   if (auto r = cl.runPostMultiProcess(multiProcess)) {

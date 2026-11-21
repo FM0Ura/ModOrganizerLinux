@@ -2,6 +2,8 @@
 
 #include "vfsclient_linux.h"
 
+#include "privatetemp_linux.h"
+
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QTimer>
@@ -54,6 +56,14 @@ VfsClient::VfsClient(QString binary, QStringList args) : m_state(new State)
   s.process.setProcessChannelMode(QProcess::SeparateChannels);
   s.process.setProgram(binary);
   s.process.setArguments(args);
+
+  // the programs started through the file system (Run) get the TMPDIR of the session,
+  // not the private directory of Mod Organizer, which is removed when it exits
+  {
+    auto env = QProcessEnvironment::systemEnvironment();
+    privatetemp::restoreOriginal(env);
+    s.process.setProcessEnvironment(env);
+  }
 
   // out of the session of Mod Organizer: Ctrl+C in its terminal (SIGINT to the
   // foreground process group) or closing the terminal (SIGHUP to the session) must not

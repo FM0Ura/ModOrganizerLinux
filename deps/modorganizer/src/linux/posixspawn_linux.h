@@ -13,10 +13,12 @@ namespace posixspawn
 // `workingDirectory`, with the environment of this process, in a new process group
 // whose id is the pid of the program; returns 0 and sets `pid`, or returns the errno of
 // the failure (the program not starting, a working directory that can't be entered,
-// ...)
+// ...); `environment` ("NAME=value" entries) replaces the environment of this process
+// when given
 int startInNewProcessGroup(const std::string& program,
                            const std::vector<std::string>& arguments,
-                           const std::string& workingDirectory, pid_t& pid);
+                           const std::string& workingDirectory, pid_t& pid,
+                           const std::vector<std::string>* environment = nullptr);
 
 }  // namespace posixspawn
 
