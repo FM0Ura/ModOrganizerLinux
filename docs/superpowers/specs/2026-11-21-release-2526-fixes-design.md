@@ -64,7 +64,9 @@ existe mais. `lockUI` usa `m_TutorialView` e o `rootObject()` dele sem conferir 
 2. Corrigir a causa encontrada, com uma proteção contra `m_TutorialView` ou `rootObject()`
    nulos em `lockUI` (e nos métodos vizinhos que o QML chama).
 3. Se o defeito também existir no upstream, anotar no STATE para propor a ele.
-4. Se não der para reproduzir, avisar o usuário antes de mudar o código. Proteger às cegas
+4. Se não der para reproduzir, avisar o usuário antes de mudar o código. (2026-11-21: a mesma pilha
+   foi reproduzida num teste descartável, na janela entre `finish()` e o `deleteLater`, mas não por
+   um caminho real; o usuário autorizou a proteção em `lockUI`/`simulateClick`.) Proteger às cegas
    não é aceitável sem esse OK.
 
 ## 3. Log do `mo2-vfs` cheio de `ioctl` não implementados
@@ -102,14 +104,14 @@ regra do KWin pelo MO2, com o consentimento do usuário.
   privado do usuário. A pendência já estava no STATE (Fase 3, sobras).
 
 **Abordagens consideradas (para a pasta temporária):**
-- **A (escolha minha).** Na abertura, no Linux, antes de criar a `QApplication`, criar uma pasta
-  privada `mo2-XXXXXX` (modo 0700, `mkdtemp`) dentro do `TMPDIR` original (ou `/tmp`) e apontar o
-  `TMPDIR` do processo para ela. Assim `QDir::tempPath()` e o `tempfile` do Python passam a usá-la
-  sem mudar nenhum plugin do upstream. Ela é apagada ao sair normalmente. Depois de uma queda,
-  fica até o próximo boot (o `/tmp` é tmpfs) ou até a próxima abertura, que apaga as pastas
-  `mo2-*` do usuário cujo processo dono não existe mais (o PID gravado num arquivo dentro dela).
-- **B.** Trocar cada `QDir::tempPath()` por uma pasta própria: mexe no core e em vários plugins
-  do upstream, e algum plugin Python sempre ficaria de fora. Descartada.
+- **A.** Na abertura, criar uma pasta privada `mo2-XXXXXX` (0700) e apontar o `TMPDIR` do processo
+  para ela, o que cobre todos os plugins sem mexer neles. Foi implementada primeiro e **descartada
+  em 2026-11-21**. Motivo: tudo o que o MO2 abre fora do **Run** (o navegador por `xdg-open` e
+  `QDesktopServices`, outros `QProcess`) herda o `TMPDIR` privado e perde a pasta quando o MO2 sai.
+- **B (escolhida pelo usuário em 2026-11-21).** Manter o `TMPDIR` do processo e usar a pasta privada
+  **só na extração**: no core (`InstallationManager`) e no `installer_fomod`. Os plugins Python
+  continuam com o `/tmp` normal.
+- **C.** Manter A e documentar o vazamento. Descartada.
 
 **Design:**
 1. **Caminhos do arquivo compactado (o mais importante):** em `GetStream`, antes de criar
@@ -120,12 +122,18 @@ regra do KWin pelo MO2, com o consentimento do usuário.
    comum). Testes em `deps/archive/tests/test_archive.cpp` com um zip de fixture que tem
    `../escape.txt`, `/abs/escape.txt` e `ok/../ok.txt`: nada é gravado fora da pasta de destino,
    e as entradas válidas são extraídas.
-2. **Pasta temporária privada (abordagem A)** em `main_linux.cpp` (ou no ponto de entrada Linux
-   equivalente), com o `TMPDIR` original guardado. Os programas iniciados pelo **Run** recebem o
-   `TMPDIR` original (o Wine e o Proton não devem ver uma pasta que some quando o MO2 sai). O
-   reinício no mesmo processo (troca de instância) mantém a mesma pasta. Testes: a pasta existe com
-   modo 0700, `QDir::tempPath()` aponta para ela e a limpeza apaga só pastas `mo2-*` do próprio
-   usuário com PID morto.
+2. **Pasta temporária privada só para a extração (abordagem B):**
+   - Na abertura, no Linux, criar `mo2-XXXXXX` (0700, `owner.pid`) no `TMPDIR` (ou `/tmp`) e
+     apagar as pastas `mo2-*` do usuário cujo dono morreu. O `TMPDIR` do processo **não** muda.
+   - O `InstallationManager` (extração de arquivos para os instaladores, `createFile`) e o
+     `installer_fomod` (que relê do mesmo lugar o `info.xml`, o `ModuleConfig.xml`, imagens e
+     readme) usam essa pasta em vez de `QDir::tempPath()`. Se ela não puder ser criada, voltam ao
+     `QDir::tempPath()` com um aviso no log.
+   - Os programas abertos pelo MO2, inclusive os do **Run**, continuam com o `TMPDIR` de sempre.
+   - O reinício no mesmo processo mantém a mesma pasta, que é apagada na saída normal; só o
+     processo dono a apaga.
+   - Testes: modo 0700, a limpeza só apaga pastas próprias com PID morto, o `TMPDIR` do processo
+     fica intacto, e a extração para um instalador cai na pasta privada.
 
 ## Fica com quem implementa
 
