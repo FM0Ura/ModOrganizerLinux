@@ -15,8 +15,12 @@
 #include <QStandardPaths>
 
 #include <uibase/log.h>
+#include <uibase/versioning.h>
+
+#include "../shared/util.h"
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 namespace nxmhandler
@@ -126,19 +130,117 @@ namespace
                           "Exec=%3\n"
                           "Terminal=false\n"
                           "%4"
-                          "MimeType=%5;\n")
+                          "MimeType=%5;\n"
+                          "%6=%7\n")
         .arg(name, comment, exec,
-             noDisplay ? QStringLiteral("NoDisplay=true\n") : QString(), mimeType);
+             noDisplay ? QStringLiteral("NoDisplay=true\n") : QString(), mimeType,
+             QString::fromLatin1(VersionKey), env.version);
+  }
+
+  // the content of `path`, empty when it cannot be read
+  QString readFile(const QString& path)
+  {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+      return {};
+    }
+    return QString::fromUtf8(f.readAll());
+  }
+
+  // whether the desktop file at `path` must be written again without force, with the
+  // reason logged when it is kept
+  bool needsRewrite(const QString& path, const QString& runningVersion)
+  {
+    const auto current = readFile(path);
+    const auto program = desktopFileProgram(current);
+
+    if (shouldRewrite(current, programExists(program), runningVersion)) {
+      return true;
+    }
+
+    MOBase::log::debug("{} kept: version {} ({} running), {} still exists", path,
+                       desktopFileVersion(current), runningVersion, program);
+    return false;
+  }
+
+  // the value of `key` in the [Desktop Entry] group, raw
+  QString desktopEntryValue(const QString& content, const QString& key)
+  {
+    bool inEntry = false;
+
+    for (const auto& rawLine : content.split('\n')) {
+      const auto line = rawLine.trimmed();
+      if (line.startsWith('[')) {
+        inEntry = (line == QLatin1String("[Desktop Entry]"));
+        continue;
+      }
+      if (!inEntry) {
+        continue;
+      }
+
+      const auto eq = line.indexOf('=');
+      if (eq > 0 && line.left(eq).trimmed() == key) {
+        return line.mid(eq + 1).trimmed();
+      }
+    }
+
+    return {};
+  }
+
+  // the string escapes of the Desktop Entry Specification undone
+  QString unescapeString(const QString& value)
+  {
+    QString out;
+    for (qsizetype i = 0; i < value.size(); ++i) {
+      const QChar c = value[i];
+      if (c != '\\' || i + 1 == value.size()) {
+        out += c;
+        continue;
+      }
+
+      const QChar n = value[++i];
+      if (n == 's') {
+        out += ' ';
+      } else if (n == 'n') {
+        out += '\n';
+      } else if (n == 't') {
+        out += '\t';
+      } else if (n == 'r') {
+        out += '\r';
+      } else if (n == '\\') {
+        out += '\\';
+      } else {
+        out += '\\';
+        out += n;
+      }
+    }
+    return out;
+  }
+
+  // a version of a desktop file or of Mod Organizer, nullopt when it cannot be parsed
+  std::optional<MOBase::Version> parseVersion(const QString& s)
+  {
+    using MOBase::Version;
+
+    for (const auto mode : {Version::ParseMode::MO2, Version::ParseMode::SemVer}) {
+      try {
+        return Version::parse(s, mode);
+      } catch (...) {
+      }
+    }
+    return std::nullopt;
   }
 
   // the registration of .mo2list files; never fails, `done` is called when it ends
   void registerMo2list(bool force, const std::function<void()>& done)
   {
-    QString content;
+    QString content, version;
     vfsbridge::Command query;
 
     try {
-      content = mo2listDesktopFileContent(currentEnvironment());
+      const auto env = currentEnvironment();
+      version        = env.version;
+      content        = mo2listDesktopFileContent(env);
       query   = mo2listQueryCommand();
     } catch (const std::exception& e) {
       MOBase::log::warn("cannot register Mod Organizer for .mo2list files: {}",
@@ -148,8 +250,8 @@ namespace
     }
 
     // the query first, so that nothing is written on a host without xdg-mime
-    run(query, [force, content, done](bool ok, const QString& current,
-                                      const QString& queryError) {
+    run(query, [force, content, version, done](bool ok, const QString& current,
+                                               const QString& queryError) {
       if (!ok) {
         MOBase::log::warn("cannot register Mod Organizer for .mo2list files: {}",
                           queryError);
@@ -157,8 +259,17 @@ namespace
         return;
       }
 
+      // the default handler is set after the MIME database is updated, with the same
+      // rule as nxm links (nothing to do when it is already ours)
+      const bool setIt = decide(current, force) == Action::WriteFileAndSetDefault;
+
+      // our desktop file, whoever the default is, with the rule of nxm links; the MIME
+      // package names no program and is always written
+      const bool writeDesktop =
+          setIt || needsRewrite(mo2listDesktopFilePath(), version);
+
       QString error;
-      if (!writeFile(mo2listDesktopFilePath(), content, error) ||
+      if ((writeDesktop && !writeFile(mo2listDesktopFilePath(), content, error)) ||
           !writeFile(mo2listMimePackagePath(), mo2listMimeXml(), error)) {
         MOBase::log::warn("cannot register Mod Organizer for .mo2list files: {}",
                           error);
@@ -166,9 +277,6 @@ namespace
         return;
       }
 
-      // the default handler is set after the MIME database is updated, with the same
-      // rule as nxm links (nothing to do when it is already ours)
-      const bool setIt = decide(current, force) == Action::WriteFileAndSetDefault;
       if (!setIt) {
         MOBase::log::debug(".mo2list files are handled by {}, not changed", current);
       }
@@ -247,6 +355,7 @@ Environment currentEnvironment()
   e.containerId = qEnvironmentVariable("CONTAINER_ID");
   e.inContainer = vfsbridge::mode() == vfsbridge::Mode::Host;
   e.executable  = QCoreApplication::applicationFilePath();
+  e.version     = MOShared::createVersionInfo().string();
   return e;
 }
 
@@ -302,6 +411,72 @@ QString mo2listDesktopFileContent(const Environment& env)
   return desktopFile(env, QStringLiteral("Mod Organizer 2 (modlists)"),
                      QStringLiteral("Import .mo2list modlists with Mod Organizer 2"),
                      QStringLiteral("%f"), QString::fromLatin1(Mo2listMimeType), false);
+}
+
+QString desktopFileVersion(const QString& content)
+{
+  return desktopEntryValue(content, QString::fromLatin1(VersionKey));
+}
+
+QString desktopFileProgram(const QString& content)
+{
+  const auto exec = unescapeString(desktopEntryValue(content, QStringLiteral("Exec")));
+
+  QString program;
+  qsizetype i = 0;
+
+  if (exec.startsWith('"')) {
+    // the inverse of quoteExecArgument(): \", \`, \$ and \\ are the character
+    for (i = 1; i < exec.size() && exec[i] != '"'; ++i) {
+      if (exec[i] == '\\' && i + 1 < exec.size()) {
+        ++i;
+      }
+      program += exec[i];
+    }
+  } else {
+    for (; i < exec.size() && exec[i] != ' ' && exec[i] != '\t'; ++i) {
+      program += exec[i];
+    }
+  }
+
+  return program.replace("%%", "%");
+}
+
+bool shouldRewrite(const QString& content, bool programExists,
+                   const QString& runningVersion)
+{
+  if (content.isEmpty() || !programExists) {
+    return true;
+  }
+
+  const auto written = desktopFileVersion(content);
+  const auto stored  = parseVersion(written);
+  if (!stored) {
+    // written before the key existed, or garbage: older
+    return true;
+  }
+
+  const auto running = parseVersion(runningVersion);
+  if (!running) {
+    // a version string of this build that cannot be parsed: only a different one is
+    // written again
+    return written != runningVersion;
+  }
+
+  return *stored < *running;
+}
+
+bool programExists(const QString& program)
+{
+  if (program.isEmpty()) {
+    return false;
+  }
+
+  if (program.contains('/')) {
+    return QFileInfo::exists(program);
+  }
+
+  return !QStandardPaths::findExecutable(program).isEmpty();
 }
 
 QString mo2listMimeXml()
@@ -403,19 +578,21 @@ vfsbridge::Command updateDatabaseCommand(const QString& dir)
 
 static void registerNxm(bool force, Done done)
 {
-  QString content;
+  QString content, version;
   vfsbridge::Command query;
 
   try {
-    content = desktopFileContent(currentEnvironment());
-    query   = queryCommand();
+    const auto env = currentEnvironment();
+    version        = env.version;
+    content        = desktopFileContent(env);
+    query          = queryCommand();
   } catch (const std::exception& e) {
     finish(done, false, QString::fromStdString(e.what()));
     return;
   }
 
-  run(query,
-      [force, content, done](bool ok, const QString& current, const QString& error) {
+  run(query, [force, content, version, done](bool ok, const QString& current,
+                                             const QString& error) {
         if (!ok) {
           done(false, error);
           return;
@@ -424,6 +601,14 @@ static void registerNxm(bool force, Done done)
         const auto action = decide(current, force);
         if (action == Action::None) {
           MOBase::log::debug("nxm links are handled by {}, not changed", current);
+          done(true, {});
+          return;
+        }
+
+        // our handler already: kept when it is of this or a newer version and its
+        // program still exists (an AppImage started from another folder does not take
+        // it over)
+        if (action == Action::WriteFile && !needsRewrite(desktopFilePath(), version)) {
           done(true, {});
           return;
         }

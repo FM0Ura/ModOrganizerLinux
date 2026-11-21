@@ -117,7 +117,8 @@ TEST(NxmHandler, DesktopFileContent)
       "%u\n"
       "Terminal=false\n"
       "NoDisplay=true\n"
-      "MimeType=x-scheme-handler/nxm;\n");
+      "MimeType=x-scheme-handler/nxm;\n"
+      "X-ModOrganizer-Version=\n");
 }
 
 // the AppImage path, with spaces and non-ASCII characters, is one quoted argument
@@ -135,7 +136,8 @@ TEST(NxmHandler, DesktopFileQuotesAppImageWithSpaces)
                 "Exec=\"/home/u/Applications/Mod Organizer \xc3\xa7.AppImage\" %u\n"
                 "Terminal=false\n"
                 "NoDisplay=true\n"
-                "MimeType=x-scheme-handler/nxm;\n"));
+                "MimeType=x-scheme-handler/nxm;\n"
+                "X-ModOrganizer-Version=\n"));
 }
 
 // the string escapes of the Desktop Entry Specification apply on top of the quoting of
@@ -512,4 +514,201 @@ TEST(NxmHandlerRegistration, Mo2listWithoutUpdateMimeDatabaseStillSucceeds)
   ASSERT_TRUE(ok) << message.toStdString();
   EXPECT_TRUE(fs::exists(t.data / "applications" /
                          "org.modorganizer.ModOrganizer2.mo2list.desktop"));
+}
+
+TEST(NxmHandler, DesktopFileHasVersionKey)
+{
+  Environment e = direct("/opt/mo2/ModOrganizer");
+  e.version     = "2.5.2.5";
+  EXPECT_TRUE(nxmhandler::desktopFileContent(e).contains(
+      "\nX-ModOrganizer-Version=2.5.2.5\n"));
+  EXPECT_TRUE(nxmhandler::mo2listDesktopFileContent(e).contains(
+      "\nX-ModOrganizer-Version=2.5.2.5\n"));
+}
+
+TEST(NxmHandler, DesktopFileVersionAndProgramRoundTrip)
+{
+  Environment e;
+  e.appImage = "/home/u/Meus Jogos/MO2 \"x\" $a\\b.AppImage";
+  e.version  = "2.5.2.5";
+
+  for (const auto& content :
+       {nxmhandler::desktopFileContent(e), nxmhandler::mo2listDesktopFileContent(e)}) {
+    EXPECT_EQ(nxmhandler::desktopFileProgram(content), e.appImage)
+        << content.toStdString();
+    EXPECT_EQ(nxmhandler::desktopFileVersion(content), e.version);
+  }
+
+  // in a distrobox, the program is distrobox
+  Environment box = direct("/opt/mo2/ModOrganizer");
+  box.inContainer = true;
+  box.containerId = "mo2-run";
+  EXPECT_EQ(nxmhandler::desktopFileProgram(nxmhandler::desktopFileContent(box)),
+            "distrobox");
+}
+
+TEST(NxmHandler, DesktopFileProgramQuotedWithSpaces)
+{
+  using nxmhandler::desktopFileProgram;
+  EXPECT_EQ(desktopFileProgram("[Desktop Entry]\nExec=\"/a b/MO2.AppImage\" %u\n"),
+            "/a b/MO2.AppImage");
+  EXPECT_EQ(desktopFileProgram("[Desktop Entry]\nExec=/x/100%%/MO2 %u\n"),
+            "/x/100%/MO2");
+  EXPECT_EQ(desktopFileProgram("[Desktop Entry]\nName=x\n"), "");
+  EXPECT_EQ(desktopFileProgram(""), "");
+  // only the [Desktop Entry] group counts
+  EXPECT_EQ(desktopFileProgram("[Desktop Entry]\nName=x\n[Desktop Action a]\nExec=/y\n"),
+            "");
+}
+
+TEST(NxmHandler, ShouldRewrite)
+{
+  using nxmhandler::shouldRewrite;
+  const QString head = "[Desktop Entry]\nExec=/a/MO2.AppImage %u\n";
+
+  EXPECT_TRUE(shouldRewrite("", true, "2.5.2.5"));
+  EXPECT_TRUE(shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.5\n", false, "2.5.2.5"));
+  // ShouldRewriteWithoutVersionKey: written by 2.5.2.4 or before
+  EXPECT_TRUE(shouldRewrite(head, true, "2.5.2.5"));
+  EXPECT_TRUE(shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.4\n", true, "2.5.2.5"));
+  EXPECT_FALSE(
+      shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.5\n", true, "2.5.2.5"));
+  EXPECT_FALSE(
+      shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.6\n", true, "2.5.2.5"));
+  // a release candidate is older than the release
+  EXPECT_TRUE(
+      shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.5rc1\n", true, "2.5.2.5"));
+}
+
+TEST(NxmHandler, ShouldRewriteWithUnparsableVersion)
+{
+  const QString head = "[Desktop Entry]\nExec=/a/MO2.AppImage %u\n";
+  bool r             = false;
+  EXPECT_NO_THROW(
+      r = nxmhandler::shouldRewrite(head + "X-ModOrganizer-Version=lixo\n", true,
+                                    "2.5.2.5"));
+  EXPECT_TRUE(r);
+}
+
+TEST(NxmHandler, ProgramExists)
+{
+  TempDir d;
+  const auto file = d.path() / "MO2.AppImage";
+  std::ofstream(file) << "x";
+
+  EXPECT_TRUE(nxmhandler::programExists(QString::fromStdString(file.string())));
+  EXPECT_FALSE(nxmhandler::programExists("/nao/existe"));
+  EXPECT_TRUE(nxmhandler::programExists("sh"));
+  EXPECT_FALSE(nxmhandler::programExists(""));
+}
+
+namespace
+{
+QString readFile(const fs::path& p)
+{
+  QFile f(QString::fromStdString(p.string()));
+  return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+}
+
+// a desktop file of the running version whose Exec is `program`
+std::string ourDesktopFile(const std::string& program, const std::string& arg)
+{
+  return "[Desktop Entry]\nType=Application\nExec=" + program + " " + arg +
+         "\nX-ModOrganizer-Version=" +
+         nxmhandler::currentEnvironment().version.toStdString() + "\n";
+}
+}  // namespace
+
+TEST(NxmHandlerRegistration, SameVersionAndProgramExistsKeepsTheFile)
+{
+  FakeTools t;
+  ScopedEnv bridge("MO2_VFS_BRIDGE", "direct");
+  ScopedEnv appImage("APPIMAGE", nullptr);
+  ScopedEnv path("PATH", t.pathWithSh().c_str());
+  ScopedEnv xdg("XDG_DATA_HOME", t.data.c_str());
+
+  const auto program = t.dir.path() / "Other.AppImage";
+  std::ofstream(program) << "x";
+
+  t.setDefault("org.modorganizer.ModOrganizer2.nxm.desktop");
+  fs::create_directories(t.data / "applications");
+  const auto file    = t.data / "applications" / "org.modorganizer.ModOrganizer2.nxm.desktop";
+  const auto content = ourDesktopFile(program.string(), "%u");
+  std::ofstream(file) << content;
+
+  const auto [ok, message] = registerAndWait(false);
+  ASSERT_TRUE(ok) << message.toStdString();
+  EXPECT_EQ(readFile(file).toStdString(), content);
+  EXPECT_FALSE(t.calls().contains("xdg-mime default org.modorganizer.ModOrganizer2.nxm"));
+}
+
+TEST(NxmHandlerRegistration, MissingProgramRewritesTheFile)
+{
+  FakeTools t;
+  ScopedEnv bridge("MO2_VFS_BRIDGE", "direct");
+  ScopedEnv appImage("APPIMAGE", nullptr);
+  ScopedEnv path("PATH", t.pathWithSh().c_str());
+  ScopedEnv xdg("XDG_DATA_HOME", t.data.c_str());
+
+  t.setDefault("org.modorganizer.ModOrganizer2.nxm.desktop");
+  fs::create_directories(t.data / "applications");
+  std::ofstream(t.data / "applications" / "org.modorganizer.ModOrganizer2.nxm.desktop")
+      << ourDesktopFile("/nao/existe.AppImage", "%u");
+
+  const auto [ok, message] = registerAndWait(false);
+  ASSERT_TRUE(ok) << message.toStdString();
+  EXPECT_EQ(nxmhandler::desktopFileProgram(t.desktopFile()),
+            QCoreApplication::applicationFilePath())
+      << t.desktopFile().toStdString();
+}
+
+TEST(NxmHandlerRegistration, ForceAlwaysRewrites)
+{
+  FakeTools t;
+  ScopedEnv bridge("MO2_VFS_BRIDGE", "direct");
+  ScopedEnv appImage("APPIMAGE", nullptr);
+  ScopedEnv path("PATH", t.pathWithSh().c_str());
+  ScopedEnv xdg("XDG_DATA_HOME", t.data.c_str());
+
+  const auto program = t.dir.path() / "Other.AppImage";
+  std::ofstream(program) << "x";
+
+  t.setDefault("org.modorganizer.ModOrganizer2.nxm.desktop");
+  fs::create_directories(t.data / "applications");
+  std::ofstream(t.data / "applications" / "org.modorganizer.ModOrganizer2.nxm.desktop")
+      << ourDesktopFile(program.string(), "%u");
+
+  const auto [ok, message] = registerAndWait(true);
+  ASSERT_TRUE(ok) << message.toStdString();
+  EXPECT_EQ(nxmhandler::desktopFileProgram(t.desktopFile()),
+            QCoreApplication::applicationFilePath())
+      << t.desktopFile().toStdString();
+}
+
+TEST(NxmHandlerRegistration, Mo2listKeptWhenSameVersionAndProgramExists)
+{
+  FakeTools t;
+  ScopedEnv bridge("MO2_VFS_BRIDGE", "direct");
+  ScopedEnv appImage("APPIMAGE", nullptr);
+  ScopedEnv path("PATH", t.pathWithSh().c_str());
+  ScopedEnv xdg("XDG_DATA_HOME", t.data.c_str());
+
+  const auto program = t.dir.path() / "Other.AppImage";
+  std::ofstream(program) << "x";
+
+  // the fake answers the same default for both MIME types: another program
+  t.setDefault("other-program.desktop");
+  fs::create_directories(t.data / "applications");
+  const auto file =
+      t.data / "applications" / "org.modorganizer.ModOrganizer2.mo2list.desktop";
+  const auto content = ourDesktopFile(program.string(), "%f");
+  std::ofstream(file) << content;
+
+  const auto [ok, message] = registerAndWait(false);
+  ASSERT_TRUE(ok) << message.toStdString();
+  EXPECT_EQ(readFile(file).toStdString(), content);
+  EXPECT_FALSE(t.calls().contains("xdg-mime default ")) << t.calls().toStdString();
+  // the MIME package is still written
+  EXPECT_TRUE(
+      fs::exists(t.data / "mime" / "packages" / "org.modorganizer.mo2list.xml"));
 }
