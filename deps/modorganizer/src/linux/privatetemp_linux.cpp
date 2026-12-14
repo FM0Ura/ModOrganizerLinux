@@ -186,6 +186,15 @@ void install()
   MOBase::log::debug("private temporary directory for extraction: {}", dir);
 }
 
+void remove()
+{
+  removeAtExit();
+  if (::getpid() == g_owner) {
+    g_path.clear();
+    g_dir.clear();
+  }
+}
+
 QString path()
 {
   if (!g_path.isEmpty()) {

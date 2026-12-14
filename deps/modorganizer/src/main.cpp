@@ -37,6 +37,9 @@ int main(int argc, char* argv[])
   // that the application is gone (virtual file system unmounted, single-instance lock
   // released); only returns if that fails
   std::cout.flush();
+  // execv() does not run the atexit handlers: the private directory goes first (the
+  // process exits anyway if execv() fails)
+  privatetemp::remove();
   selfupdate::runPendingReexec();
 #endif
 

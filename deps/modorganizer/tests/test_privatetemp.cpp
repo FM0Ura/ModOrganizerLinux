@@ -10,12 +10,16 @@
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <string_view>
+#include <vector>
 #include <fstream>
 #include <string>
 
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 namespace fs = std::filesystem;
 
@@ -44,6 +48,51 @@ pid_t deadPid()
   int status = 0;
   ::waitpid(pid, &status, 0);
   return pid;
+}
+
+// runs `scenario` of privatetempChild() in a new process of this test binary, with
+// TMPDIR set to `base`, and returns its wait status. A new program and not a plain
+// fork(): the child calls Qt and the logger, which the child of a fork() of a
+// multithreaded process must not
+int runChild(const char* scenario, const fs::path& base, const fs::path& result)
+{
+  std::vector<std::string> env;
+  for (char** e = environ; *e; ++e) {
+    const std::string_view v(*e);
+    if (!v.starts_with("TMPDIR=") && !v.starts_with("MO2_PRIVATETEMP_")) {
+      env.emplace_back(v);
+    }
+  }
+  env.push_back("TMPDIR=" + base.string());
+  env.push_back(std::string("MO2_PRIVATETEMP_CHILD=") + scenario);
+  env.push_back("MO2_PRIVATETEMP_RESULT=" + result.string());
+
+  std::vector<char*> envp;
+  for (auto& v : env) {
+    envp.push_back(v.data());
+  }
+  envp.push_back(nullptr);
+
+  const std::string self = fs::read_symlink("/proc/self/exe").string();
+  std::string arg0       = self;
+  char* argv[]           = {arg0.data(), nullptr};
+
+  // only execve() and _exit() between fork() and the new program, both
+  // async-signal-safe (<spawn.h> is shadowed by src/spawn.h in the include path)
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    ::execve(self.c_str(), argv, envp.data());
+    ::_exit(127);
+  }
+  if (pid < 0) {
+    return -1;
+  }
+
+  int status = 0;
+  if (::waitpid(pid, &status, 0) != pid) {
+    return -1;
+  }
+  return status;
 }
 
 void makeDir(const fs::path& p, const std::string* owner)
@@ -103,6 +152,63 @@ TEST(PrivateTemp, CleanStaleRemovesOnlyDeadOwners)
   EXPECT_TRUE(fs::exists(other.path() / "target" / "owner.pid"));
 }
 
+// the child side of runChild(), called by main() (test_main.cpp) when
+// MO2_PRIVATETEMP_CHILD is set; the return value is the exit code, given to exit() so
+// that the atexit handlers run as at a normal exit
+int privatetempChild(const char* scenario)
+{
+  const fs::path result = qEnvironmentVariable("MO2_PRIVATETEMP_RESULT").toStdString();
+  const std::string_view name(scenario);
+  std::ofstream out(result);
+
+  if (name == "install") {
+    privatetemp::install();
+    const auto first = privatetemp::path();
+    privatetemp::install();
+
+    out << first.toStdString() << "\n"
+        << privatetemp::path().toStdString() << "\n"
+        << qgetenv("TMPDIR").toStdString() << "\n"
+        << QDir::tempPath().toStdString() << "\n"
+        << (fs::is_directory(first.toStdString()) ? "dir" : "none") << "\n";
+    return 0;
+  }
+
+  if (name == "path") {
+    out << privatetemp::path().toStdString() << "\n";
+    return 0;
+  }
+
+  if (name == "forked") {
+    privatetemp::install();
+    const auto dir = privatetemp::path().toStdString();
+
+    // this process has a single thread: fork() is safe here
+    const pid_t grandchild = ::fork();
+    if (grandchild == 0) {
+      std::exit(0);
+    }
+    int status = 0;
+    ::waitpid(grandchild, &status, 0);
+
+    out << (fs::is_directory(dir) ? "kept" : "removed") << "\n";
+    return 0;
+  }
+
+  if (name == "remove") {
+    privatetemp::install();
+    const auto dir = privatetemp::path().toStdString();
+    privatetemp::remove();
+
+    out << dir << "\n"
+        << (fs::exists(dir) ? "kept" : "removed") << "\n"
+        << privatetemp::path().toStdString() << "\n";
+    return 0;
+  }
+
+  return 2;
+}
+
 // install() in a child process: path() is a new mo2-* directory of the original
 // TMPDIR, TMPDIR and QDir::tempPath() are left as they were, a second call changes
 // nothing, and a normal exit removes the directory
@@ -111,25 +217,8 @@ TEST(PrivateTemp, InstallInAChild)
   TempDir base;
   const auto result = base.path() / "result.txt";
 
-  const pid_t pid = ::fork();
-  if (pid == 0) {
-    ::setenv("TMPDIR", base.path().c_str(), 1);
-    privatetemp::install();
-    const auto first = privatetemp::path();
-    privatetemp::install();
-
-    std::ofstream(result) << first.toStdString() << "\n"
-                          << privatetemp::path().toStdString() << "\n"
-                          << qgetenv("TMPDIR").toStdString() << "\n"
-                          << QDir::tempPath().toStdString() << "\n"
-                          << (fs::is_directory(first.toStdString()) ? "dir" : "none")
-                          << "\n";
-    std::exit(0);
-  }
-
-  int status = 0;
-  ASSERT_EQ(::waitpid(pid, &status, 0), pid);
-  ASSERT_TRUE(WIFEXITED(status));
+  const int status = runChild("install", base.path(), result);
+  ASSERT_TRUE(WIFEXITED(status)) << status;
   ASSERT_EQ(WEXITSTATUS(status), 0);
 
   std::ifstream in(result);
@@ -154,15 +243,8 @@ TEST(PrivateTemp, PathWithoutInstallIsTheTemporaryDirectory)
   TempDir base;
   const auto result = base.path() / "result.txt";
 
-  const pid_t pid = ::fork();
-  if (pid == 0) {
-    ::setenv("TMPDIR", base.path().c_str(), 1);
-    std::ofstream(result) << privatetemp::path().toStdString() << "\n";
-    std::exit(0);
-  }
-
-  int status = 0;
-  ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+  const int status = runChild("path", base.path(), result);
+  ASSERT_TRUE(WIFEXITED(status)) << status;
   EXPECT_EQ(slurp(result), base.path().string());
 }
 
@@ -173,25 +255,30 @@ TEST(PrivateTemp, ForkedChildDoesNotRemoveTheDirectory)
   TempDir base;
   const auto result = base.path() / "result.txt";
 
-  const pid_t pid = ::fork();
-  if (pid == 0) {
-    ::setenv("TMPDIR", base.path().c_str(), 1);
-    privatetemp::install();
-    const auto dir = privatetemp::path().toStdString();
-
-    const pid_t grandchild = ::fork();
-    if (grandchild == 0) {
-      std::exit(0);
-    }
-    int status = 0;
-    ::waitpid(grandchild, &status, 0);
-
-    std::ofstream(result) << (fs::is_directory(dir) ? "kept" : "removed") << "\n";
-    std::exit(0);
-  }
-
-  int status = 0;
-  ASSERT_EQ(::waitpid(pid, &status, 0), pid);
-  ASSERT_TRUE(WIFEXITED(status));
+  const int status = runChild("forked", base.path(), result);
+  ASSERT_TRUE(WIFEXITED(status)) << status;
   EXPECT_EQ(slurp(result), "kept");
+}
+
+// remove() (before the execv() of a self-update, which skips the atexit handlers)
+// removes the directory, and path() falls back to the shared temporary directory
+TEST(PrivateTemp, RemoveBeforeExec)
+{
+  TempDir base;
+  const auto result = base.path() / "result.txt";
+
+  const int status = runChild("remove", base.path(), result);
+  ASSERT_TRUE(WIFEXITED(status)) << status;
+  ASSERT_EQ(WEXITSTATUS(status), 0);
+
+  std::ifstream in(result);
+  std::string dir, state, after;
+  std::getline(in, dir);
+  std::getline(in, state);
+  std::getline(in, after);
+
+  EXPECT_EQ(dir.rfind((base.path() / "mo2-").string(), 0), 0u) << dir;
+  EXPECT_EQ(state, "removed");
+  EXPECT_FALSE(fs::exists(dir));
+  EXPECT_EQ(after, base.path().string());
 }

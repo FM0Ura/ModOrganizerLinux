@@ -27,6 +27,11 @@ void cleanStale(const QString& base);
 // left as it is
 void install();
 
+// removes the private directory now, as the normal exit would (only in the process
+// that installed it); path() falls back to QDir::tempPath() afterwards. For an exit
+// that skips the atexit handlers, like the execv() of a self-update
+void remove();
+
 // the private directory, or QDir::tempPath() (with a warning, logged once) when
 // install() did not run or failed
 QString path();
