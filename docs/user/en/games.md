@@ -104,6 +104,23 @@ only when the profile uses **Use profile-specific Game INI Files** (in **Configu
 Profiles**). UE4SS uses a proxy DLL (`dwmapi.dll`) and needs the override above; the plugin
 cannot set it.
 
+### The Witcher 3
+
+The `basic_games` plugin with a change of ours (Steam app IDs 292030 and 499450). The data
+folder is the **game root**, not upstream's `Mods`, because Remastered (patch 5.0x) mods
+are meant to be extracted in the game root, with `mods/`, `dlc/` and `bin/` at the top. The
+installer takes that layout as it is and fixes the older ones:
+
+- loose `mod*` folders go to `mods/`, loose `dlc*` folders to `dlc/`;
+- a loose menu `.xml` goes to `bin/config/r4game/user_config_matrix/pc`;
+- a folder that wraps everything is unwrapped, and readmes and images are dropped.
+
+An archive with nothing recognizable, or with an `.exe`, opens the manual installer. A
+Remastered install ships only the DX12 executable (`bin/x64_dx12/witcher3.exe`), which the
+plugin uses when there is no `bin/x64`. The plugin does **not** write `mods.settings` (mod
+priority and activation in 5.02): the order is the game's own. On the Remastered, use only
+mods with the Nexus "Remastered Compatible" tag.
+
 ## Creating BSA/BA2 archives
 
 **Tools, BSA Packer** packs the loose files of a mod into a `.bsa` (Morrowind, Oblivion,
