@@ -135,8 +135,11 @@ int main(int argc, char** argv)
 // Linux): the dialog reads from the root the installer derives from the extracted paths
 TEST(Fomod, ReadsFromTheExtractionRoot)
 {
-  QTemporaryDir root(QDir::homePath() + "/.mo2-fomod-test-XXXXXX");
+  // a directory of its own under the temporary directory: not QDir::tempPath() itself,
+  // where the dialog looked before
+  QTemporaryDir root(QDir::tempPath() + "/mo2-fomod-test-XXXXXX");
   ASSERT_TRUE(root.isValid());
+  ASSERT_NE(QDir(root.path()), QDir(QDir::tempPath()));
 
   const QDir sample(FOMOD_SAMPLE_DIR);
   for (const char* file :
