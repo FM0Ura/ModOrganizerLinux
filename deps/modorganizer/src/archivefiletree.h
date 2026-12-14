@@ -34,9 +34,18 @@ public:
    *
    * @param archive Archive to represent by the file tree.
    *
-   * @return a file tree representing the given archive.
+   * @return a file tree representing the given archive, without the entries whose path
+   *     is not safe (isSafeArchivePath(), logged as warnings).
    */
   static std::shared_ptr<ArchiveFileTree> makeTree(Archive const& archive);
+
+  /**
+   * @brief Whether an entry of an archive can be in the tree: false for an absolute
+   * path (/, \\server, a drive letter) and for a path with a ".." component, which
+   * would be installed outside the mod or, without its leading separator, under a
+   * wrong name.
+   */
+  static bool isSafeArchivePath(const QString& path);
 
   /**
    * @brief Update the given archive to reflect change in this tree.

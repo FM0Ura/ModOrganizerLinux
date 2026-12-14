@@ -227,6 +227,27 @@ private:
   mutable std::vector<File> m_Files;
 };
 
+bool ArchiveFileTree::isSafeArchivePath(const QString& path)
+{
+  QString p = path;
+  p.replace('\\', '/');
+
+  // /abs, \\server\share, C:\abs and C:relative
+  if (p.startsWith('/') || (p.size() >= 2 && p[1] == ':')) {
+    return false;
+  }
+
+  // a ".." component, even one that would stay inside after normalization: the tree
+  // has no ".." directory
+  for (const auto& part : p.split('/', Qt::SkipEmptyParts)) {
+    if (part == QLatin1String("..")) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 std::shared_ptr<ArchiveFileTree> ArchiveFileTree::makeTree(Archive const& archive)
 {
   auto const& data = archive.getFileList();
@@ -241,11 +262,17 @@ std::shared_ptr<ArchiveFileTree> ArchiveFileTree::makeTree(Archive const& archiv
       continue;
     }
 
-    files.push_back(
-        std::make_tuple(QString::fromStdWString(data[i]->getArchiveFilePath())
-                            .replace("\\", "/")
-                            .split("/", Qt::SkipEmptyParts),
-                        data[i]->isDirectory(), (int)i));
+    const auto path = QString::fromStdWString(data[i]->getArchiveFilePath());
+    if (!isSafeArchivePath(path)) {
+      log::warn("ignoring the archive entry '{}': the path is absolute or leaves the "
+                "archive",
+                path);
+      continue;
+    }
+
+    files.push_back(std::make_tuple(QString(path).replace("\\", "/").split(
+                                        "/", Qt::SkipEmptyParts),
+                                    data[i]->isDirectory(), (int)i));
   }
 
   auto tree = std::make_shared<ArchiveFileTreeImpl>(nullptr, "", -1, std::move(files));

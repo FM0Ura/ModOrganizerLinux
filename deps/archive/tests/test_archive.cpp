@@ -368,19 +368,28 @@ TEST(ArchiveLibraryTest, MissingLibraryInvalidatesArchive)
 }
 
 // an archive can name paths outside the destination (absolute, or with ".."
-// components): those entries are skipped with an error, the others are extracted
+// components): those entries are skipped with a warning in the log, the others are
+// extracted, and the error callback is not called (a caller may cancel on an error)
 TEST_F(ArchiveTest, RefusesPathsOutsideTheDestination)
 {
   const fs::path root = m_out;
   const fs::path dest = root / "dest";
-  const fs::path abs  = "/tmp/mo2-archive-escape-abs.txt";
   fs::create_directories(dest);
-  fs::remove(abs);
 
   auto archive = CreateArchive();
+  std::vector<std::wstring> warnings;
+  archive->setLogCallback([&warnings](Archive::LogLevel level, std::wstring const& m) {
+    if (level == Archive::LogLevel::Warning) {
+      warnings.push_back(m);
+    }
+  });
   ASSERT_TRUE(archive->open(widenPath(data("traversal.zip")), {}));
   for (FileData* f : archive->getFileList()) {
-    f->addOutputFilePath(f->getArchiveFilePath());
+    const fs::path name = f->getArchiveFilePath();
+    // the absolute entry of the fixture names a fixed path in /tmp: an absolute path
+    // of this test is given instead, so nothing outside m_out is ever touched
+    f->addOutputFilePath(name.is_absolute() ? widenPath(root / "escape-abs.txt")
+                                            : f->getArchiveFilePath());
   }
 
   std::vector<std::wstring> errors;
@@ -389,8 +398,6 @@ TEST_F(ArchiveTest, RefusesPathsOutsideTheDestination)
                                    [&errors](std::wstring const& e) {
                                      errors.push_back(e);
                                    });
-  const bool absWritten = fs::exists(abs);
-  fs::remove(abs);
 
   // the valid entries are extracted
   EXPECT_TRUE(ok);
@@ -398,7 +405,6 @@ TEST_F(ArchiveTest, RefusesPathsOutsideTheDestination)
   EXPECT_EQ(slurp(dest / "ok.txt"), "ok");
 
   // nothing outside the destination
-  EXPECT_FALSE(absWritten);
   std::vector<std::string> outside;
   for (const auto& e : fs::recursive_directory_iterator(root)) {
     const auto rel = fs::relative(e.path(), dest);
@@ -408,13 +414,13 @@ TEST_F(ArchiveTest, RefusesPathsOutsideTheDestination)
   }
   EXPECT_TRUE(outside.empty()) << outside.front();
 
-  // one error for each refused entry, with its name
-  for (const wchar_t* name : {L"escape-rel.txt", L"mo2-archive-escape-abs.txt",
-                              L"escape-deep.txt"}) {
-    EXPECT_TRUE(std::any_of(errors.begin(), errors.end(),
+  // no error, one warning for each refused entry, with its name
+  EXPECT_TRUE(errors.empty());
+  for (const wchar_t* name : {L"escape-rel.txt", L"escape-abs.txt", L"escape-deep.txt"}) {
+    EXPECT_TRUE(std::any_of(warnings.begin(), warnings.end(),
                             [name](const std::wstring& e) {
                               return e.find(name) != std::wstring::npos;
                             }))
-        << "no error for " << std::string(name, name + std::wcslen(name));
+        << "no warning for " << std::string(name, name + std::wcslen(name));
   }
 }

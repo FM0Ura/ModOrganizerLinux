@@ -221,14 +221,17 @@ STDMETHODIMP CArchiveExtractCallback::GetStream(UInt32 index,
     m_ProcessedFileInfo.MTimeDefined =
         getOptionalProperty(index, kpidMTime, &m_ProcessedFileInfo.MTime);
 
-    // an output path that leaves the destination is skipped with an error, the other
-    // entries are still extracted
+    // an output path that leaves the destination is skipped with a warning in the log,
+    // the other entries are still extracted; not reportError(): the error callback of
+    // a caller may cancel the whole extraction (InstallationManager does)
     auto refused = [this](const std::wstring& filename) {
       if (isInside(m_DirectoryPath, IO::to_path(filename).make_preferred())) {
         return false;
       }
-      reportError(L"refusing to extract '{}': the path is outside the destination",
-                  filename);
+      m_LogCallback(
+          Archive::LogLevel::Warning,
+          std::format(L"refusing to extract '{}': the path is outside the destination",
+                      filename));
       return true;
     };
 
