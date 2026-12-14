@@ -545,6 +545,29 @@ TEST(NxmHandler, DesktopFileVersionAndProgramRoundTrip)
   box.containerId = "mo2-run";
   EXPECT_EQ(nxmhandler::desktopFileProgram(nxmhandler::desktopFileContent(box)),
             "distrobox");
+  // distrobox is on the host: what must exist is the executable after `--`
+  EXPECT_EQ(nxmhandler::desktopFileTarget(nxmhandler::desktopFileContent(box)),
+            "/opt/mo2/ModOrganizer");
+  EXPECT_EQ(nxmhandler::desktopFileTarget(nxmhandler::desktopFileContent(e)),
+            e.appImage);
+}
+
+TEST(NxmHandler, DesktopFileArguments)
+{
+  using nxmhandler::desktopFileArguments;
+  using nxmhandler::desktopFileTarget;
+  EXPECT_EQ(desktopFileArguments(
+                "[Desktop Entry]\nExec=distrobox enter box -- \"/a b/MO2\" %u\n"),
+            (QStringList{"distrobox", "enter", "box", "--", "/a b/MO2", "%u"}));
+  EXPECT_EQ(desktopFileTarget(
+                "[Desktop Entry]\nExec=distrobox enter box -- \"/a b/MO2\" %u\n"),
+            "/a b/MO2");
+  EXPECT_EQ(desktopFileTarget(
+                "[Desktop Entry]\nExec=/usr/bin/distrobox enter box -- /opt/MO2 %u\n"),
+            "/opt/MO2");
+  // a distrobox line without an executable has nothing that exists
+  EXPECT_EQ(desktopFileTarget("[Desktop Entry]\nExec=distrobox enter box\n"), "");
+  EXPECT_EQ(desktopFileArguments("[Desktop Entry]\nName=x\n"), QStringList{});
 }
 
 TEST(NxmHandler, DesktopFileProgramQuotedWithSpaces)

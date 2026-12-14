@@ -75,6 +75,14 @@ QString desktopFileVersion(const QString& content);
 // rules undone, or empty
 QString desktopFileProgram(const QString& content);
 
+// all the arguments of that Exec line, unquoted like desktopFileProgram()
+QStringList desktopFileArguments(const QString& content);
+
+// the program whose absence makes the desktop file stale: the executable after `--`
+// of a distrobox Exec line (distrobox itself is on the host, not in the container),
+// otherwise desktopFileProgram(); empty when there is none
+QString desktopFileTarget(const QString& content);
+
 // whether a desktop file of ours with `content` must be written again by
 // `runningVersion` without force: when it is empty, when its program does not exist,
 // when its version is missing or cannot be parsed or when it is older than

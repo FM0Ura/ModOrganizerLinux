@@ -152,7 +152,7 @@ namespace
   bool needsRewrite(const QString& path, const QString& runningVersion)
   {
     const auto current = readFile(path);
-    const auto program = desktopFileProgram(current);
+    const auto program = desktopFileTarget(current);
 
     if (shouldRewrite(current, programExists(program), runningVersion)) {
       return true;
@@ -418,28 +418,65 @@ QString desktopFileVersion(const QString& content)
   return desktopEntryValue(content, QString::fromLatin1(VersionKey));
 }
 
-QString desktopFileProgram(const QString& content)
+QStringList desktopFileArguments(const QString& content)
 {
   const auto exec = unescapeString(desktopEntryValue(content, QStringLiteral("Exec")));
 
-  QString program;
+  QStringList arguments;
   qsizetype i = 0;
 
-  if (exec.startsWith('"')) {
-    // the inverse of quoteExecArgument(): \", \`, \$ and \\ are the character
-    for (i = 1; i < exec.size() && exec[i] != '"'; ++i) {
-      if (exec[i] == '\\' && i + 1 < exec.size()) {
-        ++i;
+  while (i < exec.size()) {
+    if (exec[i] == ' ' || exec[i] == '\t') {
+      ++i;
+      continue;
+    }
+
+    QString argument;
+    if (exec[i] == '"') {
+      // the inverse of quoteExecArgument(): \", \`, \$ and \\ are the character
+      for (++i; i < exec.size() && exec[i] != '"'; ++i) {
+        if (exec[i] == '\\' && i + 1 < exec.size()) {
+          ++i;
+        }
+        argument += exec[i];
       }
-      program += exec[i];
+      // the closing quote
+      ++i;
+    } else {
+      for (; i < exec.size() && exec[i] != ' ' && exec[i] != '\t'; ++i) {
+        argument += exec[i];
+      }
     }
-  } else {
-    for (; i < exec.size() && exec[i] != ' ' && exec[i] != '\t'; ++i) {
-      program += exec[i];
-    }
+
+    arguments.append(argument.replace("%%", "%"));
   }
 
-  return program.replace("%%", "%");
+  return arguments;
+}
+
+QString desktopFileProgram(const QString& content)
+{
+  const auto arguments = desktopFileArguments(content);
+  return arguments.isEmpty() ? QString() : arguments.front();
+}
+
+QString desktopFileTarget(const QString& content)
+{
+  const auto arguments = desktopFileArguments(content);
+  if (arguments.isEmpty()) {
+    return {};
+  }
+
+  // distrobox enter <container> -- <executable>: distrobox is on the host, not in the
+  // container, and what can go missing is the executable
+  if (QFileInfo(arguments.front()).fileName() == QLatin1String("distrobox")) {
+    const auto separator = arguments.indexOf(QStringLiteral("--"));
+    return (separator >= 0 && separator + 1 < arguments.size())
+               ? arguments[separator + 1]
+               : QString();
+  }
+
+  return arguments.front();
 }
 
 bool shouldRewrite(const QString& content, bool programExists,
