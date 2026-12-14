@@ -10,6 +10,7 @@
 | Cyberpunk 2077 (Steam + Proton) | Funciona: mods pelo sistema de arquivos virtual, conferido à mão no Bazzite. CET e RED4ext precisam de `WINEDLLOVERRIDES` (veja abaixo, em "Plugins Python"). |
 | NieR:Automata (Steam + Proton) | Funciona: mods pelo sistema de arquivos virtual, conferido à mão no Bazzite. Todo mod passa pelo instalador manual (o plugin, como no upstream, não reconhece a estrutura dos mods). |
 | Stellar Blade (Steam + Proton) | Implementado, teste manual pendente: um plugin do `basic_games` nosso, que arruma os mods `.pak` e do UE4SS na instalação e gera o `mods.txt` do UE4SS. O UE4SS precisa de `WINEDLLOVERRIDES` (veja [Stellar Blade](#stellar-blade)). |
+| The Witcher 3: Wild Hunt — Remastered (Steam + Proton) | Funciona: mods pelo sistema de arquivos virtual, conferido à mão no Bazzite com 4 mods do Remastered (só `mods/`, `mods/` + `dlc/` + `bin/config`, FOMOD e script). A pasta de dados é a raiz do jogo e o instalador reconhece o formato do Remastered (veja [The Witcher 3](#the-witcher-3)). O `mods.settings` não é gerenciado. |
 
 Todos os outros jogos só são detectados (os plugins da Bethesda e os cerca de 75 jogos do
 `basic_games`) e **não** foram validados. O Baldur's Gate 3 foi experimentado e tem lacunas

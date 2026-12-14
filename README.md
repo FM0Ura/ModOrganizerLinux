@@ -140,6 +140,7 @@ Details: [Updating](docs/user/en/updating.md).
 | Cyberpunk 2077 (Steam + Proton) | Working: mods through the virtual file system, checked manually on Bazzite. CET and RED4ext need `WINEDLLOVERRIDES` ([how](docs/user/en/games.md#proxy-dlls-wine-dll-overrides)). |
 | NieR:Automata (Steam + Proton) | Working: mods through the virtual file system, checked manually on Bazzite. Every mod goes through the manual installer (the plugin, as upstream, does not recognize mod layouts). |
 | Stellar Blade (Steam + Proton) | Implemented, manual test pending: a `basic_games` plugin of our own that sorts `.pak` and UE4SS mods on install and generates the UE4SS `mods.txt`. UE4SS needs `WINEDLLOVERRIDES` ([how](docs/user/en/games.md#stellar-blade)). |
+| The Witcher 3: Wild Hunt — Remastered (Steam + Proton) | Works: mods through the virtual file system, checked by hand on Bazzite with 4 Remastered mods (`mods/` only, `mods/` + `dlc/` + `bin/config`, FOMOD and a script). The data folder is the game root and the installer recognizes the Remastered layout ([details](docs/user/en/games.md#the-witcher-3)). `mods.settings` is not managed. |
 
 Every other game is only detected (the Bethesda plugins and the about 75 games of
 `basic_games`) and has **not** been validated yet. Tools that run through the
