@@ -122,6 +122,24 @@ plugin uses when there is no `bin/x64`. The plugin does **not** write `mods.sett
 priority and activation in 5.02): the order is the game's own. On the Remastered, use only
 mods with the Nexus "Remastered Compatible" tag.
 
+#### Script Merger
+
+[Script Merger - Remastered](https://www.nexusmods.com/witcher3/mods/13076) (checked with
+3.2.1) runs through Mod Organizer and merges the scripts of the active mods. It needs the
+.NET 8 Desktop Runtime in the game's prefix: `protontricks 292030 dotnetdesktop8`. To keep
+the merge in a mod instead of Overwrite, choose that mod in the executable's settings.
+
+When it opens with `System.ArgumentException: Parameter is not valid` in
+`StyledTreeView.RefreshItemMetrics`, the prefix has no font called **Segoe UI**. Proton
+answers with Times New Roman, so Script Merger creates the font again and disposes of the
+one still in use. Put a font with the family name `Segoe UI` in the prefix's
+`drive_c/windows/Fonts`, then open Script Merger again:
+
+- `segoeui.ttf` from a Windows you have a license for; or
+- [Selawik](https://github.com/microsoft/Selawik), Microsoft's free font with the same
+  metrics, with the family renamed to `Segoe UI` in a font editor or with fontTools.
+  Under its own name it does not help.
+
 ## Creating BSA/BA2 archives
 
 **Tools, BSA Packer** packs the loose files of a mod into a `.bsa` (Morrowind, Oblivion,
