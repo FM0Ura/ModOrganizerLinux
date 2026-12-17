@@ -241,7 +241,7 @@ namespace
       const auto env = currentEnvironment();
       version        = env.version;
       content        = mo2listDesktopFileContent(env);
-      query   = mo2listQueryCommand();
+      query          = mo2listQueryCommand();
     } catch (const std::exception& e) {
       MOBase::log::warn("cannot register Mod Organizer for .mo2list files: {}",
                         e.what());
@@ -520,7 +520,8 @@ QString mo2listMimeXml()
 {
   return QStringLiteral(
              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-             "<mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n"
+             "<mime-info "
+             "xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n"
              "  <mime-type type=\"%1\">\n"
              "    <comment>Mod Organizer modlist</comment>\n"
              "    <glob pattern=\"*.mo2list\"/>\n"
@@ -630,54 +631,54 @@ static void registerNxm(bool force, Done done)
 
   run(query, [force, content, version, done](bool ok, const QString& current,
                                              const QString& error) {
-        if (!ok) {
-          done(false, error);
-          return;
-        }
+    if (!ok) {
+      done(false, error);
+      return;
+    }
 
-        const auto action = decide(current, force);
-        if (action == Action::None) {
-          MOBase::log::debug("nxm links are handled by {}, not changed", current);
-          done(true, {});
-          return;
-        }
+    const auto action = decide(current, force);
+    if (action == Action::None) {
+      MOBase::log::debug("nxm links are handled by {}, not changed", current);
+      done(true, {});
+      return;
+    }
 
-        // our handler already: kept when it is of this or a newer version and its
-        // program still exists (an AppImage started from another folder does not take
-        // it over)
-        if (action == Action::WriteFile && !needsRewrite(desktopFilePath(), version)) {
-          done(true, {});
-          return;
-        }
+    // our handler already: kept when it is of this or a newer version and its
+    // program still exists (an AppImage started from another folder does not take
+    // it over)
+    if (action == Action::WriteFile && !needsRewrite(desktopFilePath(), version)) {
+      done(true, {});
+      return;
+    }
 
-        QString writeError;
-        if (!writeDesktopFile(content, writeError)) {
-          done(false, writeError);
-          return;
-        }
+    QString writeError;
+    if (!writeDesktopFile(content, writeError)) {
+      done(false, writeError);
+      return;
+    }
 
-        if (action == Action::WriteFile) {
-          done(true, {});
-          return;
-        }
+    if (action == Action::WriteFile) {
+      done(true, {});
+      return;
+    }
 
-        vfsbridge::Command set;
-        try {
-          set = setDefaultCommand();
-        } catch (const std::exception& e) {
-          done(false, QString::fromStdString(e.what()));
-          return;
-        }
+    vfsbridge::Command set;
+    try {
+      set = setDefaultCommand();
+    } catch (const std::exception& e) {
+      done(false, QString::fromStdString(e.what()));
+      return;
+    }
 
-        run(set, [done](bool ok, const QString&, const QString& error) {
-          if (!ok) {
-            done(false, error);
-            return;
-          }
-          MOBase::log::debug("Mod Organizer is now the handler of nxm links");
-          done(true, {});
-        });
-      });
+    run(set, [done](bool ok, const QString&, const QString& error) {
+      if (!ok) {
+        done(false, error);
+        return;
+      }
+      MOBase::log::debug("Mod Organizer is now the handler of nxm links");
+      done(true, {});
+    });
+  });
 }
 
 void registerHandler(bool force, Done done)

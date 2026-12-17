@@ -144,7 +144,8 @@ TEST(Fomod, ReadsFromTheExtractionRoot)
   const QDir sample(FOMOD_SAMPLE_DIR);
   for (const char* file :
        {"fomod/ModuleConfig.xml", "textures/option_a.dds", "textures/option_b.dds"}) {
-    const QString target = QDir(root.path()).absoluteFilePath(QString("Sample/") + file);
+    const QString target =
+        QDir(root.path()).absoluteFilePath(QString("Sample/") + file);
     QDir().mkpath(QFileInfo(target).absolutePath());
     ASSERT_TRUE(QFile::copy(sample.absoluteFilePath(file), target));
   }

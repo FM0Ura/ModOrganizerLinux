@@ -125,7 +125,8 @@ TEST(NxmHandler, DesktopFileContent)
 TEST(NxmHandler, DesktopFileQuotesAppImageWithSpaces)
 {
   Environment e;
-  e.appImage = QString::fromUtf8("/home/u/Applications/Mod Organizer \xc3\xa7.AppImage");
+  e.appImage =
+      QString::fromUtf8("/home/u/Applications/Mod Organizer \xc3\xa7.AppImage");
 
   EXPECT_EQ(nxmhandler::desktopFileContent(e),
             QString::fromUtf8(
@@ -456,12 +457,12 @@ TEST(NxmHandler, Mo2listDesktopFile)
     EXPECT_TRUE(exec.endsWith(" %f")) << exec.toStdString();
   }
 
-  EXPECT_TRUE(nxmhandler::mo2listDesktopFileContent(appImage)
-                  .contains("Exec=\"/a/Mod Organizer.AppImage\" %f\n"));
+  EXPECT_TRUE(nxmhandler::mo2listDesktopFileContent(appImage).contains(
+      "Exec=\"/a/Mod Organizer.AppImage\" %f\n"));
   EXPECT_TRUE(nxmhandler::mo2listDesktopFileContent(box).contains(
       "Exec=distrobox enter mo2-run -- /opt/mo2/ModOrganizer %f\n"));
-  EXPECT_TRUE(
-      nxmhandler::mo2listDesktopFileContent(plain).contains("Exec=/opt/mo2/ModOrganizer %f\n"));
+  EXPECT_TRUE(nxmhandler::mo2listDesktopFileContent(plain).contains(
+      "Exec=/opt/mo2/ModOrganizer %f\n"));
 
   Environment bad = direct("/x");
   bad.inContainer = true;
@@ -520,8 +521,8 @@ TEST(NxmHandler, DesktopFileHasVersionKey)
 {
   Environment e = direct("/opt/mo2/ModOrganizer");
   e.version     = "2.5.2.5";
-  EXPECT_TRUE(nxmhandler::desktopFileContent(e).contains(
-      "\nX-ModOrganizer-Version=2.5.2.5\n"));
+  EXPECT_TRUE(
+      nxmhandler::desktopFileContent(e).contains("\nX-ModOrganizer-Version=2.5.2.5\n"));
   EXPECT_TRUE(nxmhandler::mo2listDesktopFileContent(e).contains(
       "\nX-ModOrganizer-Version=2.5.2.5\n"));
 }
@@ -580,8 +581,8 @@ TEST(NxmHandler, DesktopFileProgramQuotedWithSpaces)
   EXPECT_EQ(desktopFileProgram("[Desktop Entry]\nName=x\n"), "");
   EXPECT_EQ(desktopFileProgram(""), "");
   // only the [Desktop Entry] group counts
-  EXPECT_EQ(desktopFileProgram("[Desktop Entry]\nName=x\n[Desktop Action a]\nExec=/y\n"),
-            "");
+  EXPECT_EQ(
+      desktopFileProgram("[Desktop Entry]\nName=x\n[Desktop Action a]\nExec=/y\n"), "");
 }
 
 TEST(NxmHandler, ShouldRewrite)
@@ -590,10 +591,12 @@ TEST(NxmHandler, ShouldRewrite)
   const QString head = "[Desktop Entry]\nExec=/a/MO2.AppImage %u\n";
 
   EXPECT_TRUE(shouldRewrite("", true, "2.5.2.5"));
-  EXPECT_TRUE(shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.5\n", false, "2.5.2.5"));
+  EXPECT_TRUE(
+      shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.5\n", false, "2.5.2.5"));
   // ShouldRewriteWithoutVersionKey: written by 2.5.2.4 or before
   EXPECT_TRUE(shouldRewrite(head, true, "2.5.2.5"));
-  EXPECT_TRUE(shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.4\n", true, "2.5.2.5"));
+  EXPECT_TRUE(
+      shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.4\n", true, "2.5.2.5"));
   EXPECT_FALSE(
       shouldRewrite(head + "X-ModOrganizer-Version=2.5.2.5\n", true, "2.5.2.5"));
   EXPECT_FALSE(
@@ -607,9 +610,8 @@ TEST(NxmHandler, ShouldRewriteWithUnparsableVersion)
 {
   const QString head = "[Desktop Entry]\nExec=/a/MO2.AppImage %u\n";
   bool r             = false;
-  EXPECT_NO_THROW(
-      r = nxmhandler::shouldRewrite(head + "X-ModOrganizer-Version=lixo\n", true,
-                                    "2.5.2.5"));
+  EXPECT_NO_THROW(r = nxmhandler::shouldRewrite(head + "X-ModOrganizer-Version=lixo\n",
+                                                true, "2.5.2.5"));
   EXPECT_TRUE(r);
 }
 
@@ -655,14 +657,16 @@ TEST(NxmHandlerRegistration, SameVersionAndProgramExistsKeepsTheFile)
 
   t.setDefault("org.modorganizer.ModOrganizer2.nxm.desktop");
   fs::create_directories(t.data / "applications");
-  const auto file    = t.data / "applications" / "org.modorganizer.ModOrganizer2.nxm.desktop";
+  const auto file =
+      t.data / "applications" / "org.modorganizer.ModOrganizer2.nxm.desktop";
   const auto content = ourDesktopFile(program.string(), "%u");
   std::ofstream(file) << content;
 
   const auto [ok, message] = registerAndWait(false);
   ASSERT_TRUE(ok) << message.toStdString();
   EXPECT_EQ(readFile(file).toStdString(), content);
-  EXPECT_FALSE(t.calls().contains("xdg-mime default org.modorganizer.ModOrganizer2.nxm"));
+  EXPECT_FALSE(
+      t.calls().contains("xdg-mime default org.modorganizer.ModOrganizer2.nxm"));
 }
 
 TEST(NxmHandlerRegistration, MissingProgramRewritesTheFile)

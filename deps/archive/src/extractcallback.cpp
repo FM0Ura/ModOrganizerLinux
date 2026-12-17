@@ -1,21 +1,31 @@
 /*
 Mod Organizer archive handling
 
-Copyright (C) 2012 Sebastian Herbord, 2020 MO2 Team. All rights reserved.
+Copyright (C) 2012 Sebastian Herbord, 2020 MO2 Team.
+ * All rights reserved.
 
-This library is free software; you can redistribute it and/or
+This library is free software; you can redistribute it
+ * and/or
 modify it under the terms of the GNU Lesser General Public
-License as published by the Free Software Foundation; either
-version 3 of the License, or (at your option) any later version.
+License as
+ * published by the Free Software Foundation; either
+version 3 of the License, or (at
+ * your option) any later version.
 
-This library is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
+This library is distributed in the hope that it will
+ * be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty
+ * of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-Lesser General Public License for more details.
+Lesser General
+ * Public License for more details.
 
-You should have received a copy of the GNU Lesser General Public
-License along with this library; if not, write to the Free Software
-Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+You should have received a copy of the GNU Lesser
+ * General Public
+License along with this library; if not, write to the Free
+ * Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301
+ * USA
 */
 
 #ifdef _WIN32
@@ -156,33 +166,33 @@ bool CArchiveExtractCallback::getProperty(UInt32 index, int property, T* result)
 
 namespace
 {
-  // whether `base / relative` stays inside `base`: false for an absolute path, a path
-  // with a root name or directory (C:, \\server, /) or one whose ".." components leave
-  // `base`; "ok/../ok.txt" is inside
-  bool isInside(const std::filesystem::path& base, const std::filesystem::path& relative)
-  {
-    if (relative.is_absolute() || relative.has_root_name() ||
-        relative.has_root_directory()) {
+// whether `base / relative` stays inside `base`: false for an absolute path, a path
+// with a root name or directory (C:, \\server, /) or one whose ".." components leave
+// `base`; "ok/../ok.txt" is inside
+bool isInside(const std::filesystem::path& base, const std::filesystem::path& relative)
+{
+  if (relative.is_absolute() || relative.has_root_name() ||
+      relative.has_root_directory()) {
+    return false;
+  }
+
+  const auto normalBase = base.lexically_normal();
+  const auto full       = (base / relative).lexically_normal();
+
+  auto it = full.begin();
+  for (const auto& part : normalBase) {
+    // the empty last element of a base with a trailing separator
+    if (part.empty()) {
+      continue;
+    }
+    if (it == full.end() || *it != part) {
       return false;
     }
-
-    const auto normalBase = base.lexically_normal();
-    const auto full       = (base / relative).lexically_normal();
-
-    auto it = full.begin();
-    for (const auto& part : normalBase) {
-      // the empty last element of a base with a trailing separator
-      if (part.empty()) {
-        continue;
-      }
-      if (it == full.end() || *it != part) {
-        return false;
-      }
-      ++it;
-    }
-
-    return true;
+    ++it;
   }
+
+  return true;
+}
 }  // namespace
 
 STDMETHODIMP CArchiveExtractCallback::GetStream(UInt32 index,

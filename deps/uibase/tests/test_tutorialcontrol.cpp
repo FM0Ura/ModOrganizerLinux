@@ -20,7 +20,8 @@ struct TutorialControlTest : public ::testing::Test
 {
   void SetUp() override
   {
-    MOBase::TutorialManager::init(QCoreApplication::applicationDirPath() + "/", nullptr);
+    MOBase::TutorialManager::init(QCoreApplication::applicationDirPath() + "/",
+                                  nullptr);
     window.resize(200, 100);
   }
 

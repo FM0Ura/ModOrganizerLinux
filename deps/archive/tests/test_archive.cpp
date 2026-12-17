@@ -393,11 +393,11 @@ TEST_F(ArchiveTest, RefusesPathsOutsideTheDestination)
   }
 
   std::vector<std::wstring> errors;
-  const bool ok = archive->extract(widenPath(dest), Archive::ProgressCallback{},
-                                   Archive::FileChangeCallback{},
-                                   [&errors](std::wstring const& e) {
-                                     errors.push_back(e);
-                                   });
+  const bool ok =
+      archive->extract(widenPath(dest), Archive::ProgressCallback{},
+                       Archive::FileChangeCallback{}, [&errors](std::wstring const& e) {
+                         errors.push_back(e);
+                       });
 
   // the valid entries are extracted
   EXPECT_TRUE(ok);
@@ -416,7 +416,8 @@ TEST_F(ArchiveTest, RefusesPathsOutsideTheDestination)
 
   // no error, one warning for each refused entry, with its name
   EXPECT_TRUE(errors.empty());
-  for (const wchar_t* name : {L"escape-rel.txt", L"escape-abs.txt", L"escape-deep.txt"}) {
+  for (const wchar_t* name :
+       {L"escape-rel.txt", L"escape-abs.txt", L"escape-deep.txt"}) {
     EXPECT_TRUE(std::any_of(warnings.begin(), warnings.end(),
                             [name](const std::wstring& e) {
                               return e.find(name) != std::wstring::npos;
