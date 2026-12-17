@@ -10,6 +10,7 @@
 | Cyberpunk 2077 (Steam + Proton) | Funciona: mods pelo sistema de arquivos virtual, conferido à mão no Bazzite. CET e RED4ext precisam de `WINEDLLOVERRIDES` (veja abaixo, em "Plugins Python"). |
 | NieR:Automata (Steam + Proton) | Funciona: mods pelo sistema de arquivos virtual, conferido à mão no Bazzite. Todo mod passa pelo instalador manual (o plugin, como no upstream, não reconhece a estrutura dos mods). |
 | Stellar Blade (Steam + Proton) | Implementado, teste manual pendente: um plugin do `basic_games` nosso, que arruma os mods `.pak` e do UE4SS na instalação e gera o `mods.txt` do UE4SS. O UE4SS precisa de `WINEDLLOVERRIDES` (veja [Stellar Blade](#stellar-blade)). |
+| The Witcher 3: Wild Hunt — Remastered (Steam + Proton) | Funciona: mods pelo sistema de arquivos virtual, conferido à mão no Bazzite com 4 mods do Remastered (só `mods/`, `mods/` + `dlc/` + `bin/config`, FOMOD e script). A pasta de dados é a raiz do jogo e o instalador reconhece o formato do Remastered (veja [The Witcher 3](#the-witcher-3)). O `mods.settings` não é gerenciado. |
 
 Todos os outros jogos só são detectados (os plugins da Bethesda e os cerca de 75 jogos do
 `basic_games`) e **não** foram validados. O Baldur's Gate 3 foi experimentado e tem lacunas
@@ -36,6 +37,19 @@ O `basic_games` traz o suporte da comunidade a cerca de 75 módulos de jogos que
 Plugin próprio (`deps/basic_games/games/game_stellarblade.py`, não vem do upstream; app ID da Steam 3489700). A pasta de dados é a **raiz do jogo**, e o instalador arruma os mods em quatro destinos: `.pak`/`.ucas`/`.utoc` soltos vão para `SB/Content/Paks/~mods`; os mods do UE4SS (pasta com `Scripts/main.lua`, `dlls/main.dll` ou `enabled.txt`) para `SB/Binaries/Win64/ue4ss/Mods/<mod>`; o próprio UE4SS: `dwmapi.dll` para `SB/Binaries/Win64` e `UE4SS.dll` para `SB/Binaries/Win64/ue4ss` (o `UE4SS-settings.ini` vai junto da `UE4SS.dll`, solto ou dentro de `ue4ss/`); e o que já vem com caminho (`SB/…`, `Content/Paks/…`, `LogicMods/…`, `ue4ss/Mods/…` etc.) só recebe o prefixo que falta. Readmes, imagens e `manifest.json` são descartados; um arquivo sem nada reconhecível (ou com um `.exe` na raiz) abre a instalação manual, e arquivos não reconhecidos ao lado de reconhecidos ficam onde vieram (raiz do jogo) e aparecem na aba Filetree do mod. **Um mod de `LogicMods` empacotado sem a pasta `LogicMods` cai em `~mods`** (um `.pak` sozinho não se distingue de um comum): mova-o para `SB/Content/Paks/LogicMods` pelo MO2.
 
 Antes de cada execução o plugin gera `mods.txt` e `mods.json` no perfil (os mods padrão do UE4SS, uma linha `<pasta> : 1` para cada pasta de `ue4ss/Mods` dos mods ativos e o `Keybinds` por último) e os mapeia para `SB/Binaries/Win64/ue4ss/Mods/`; os `mods.txt` que vêm dentro dos mods **não valem**. Os saves (`AppData/Local/SB/Saved/SaveGames`, no prefixo) são listados, mas não são por perfil; os `.ini` do perfil (`Engine.ini`, `Game.ini`, `Input.ini`, `GameUserSettings.ini`) são mapeados, só quando o perfil usa **Use profile-specific Game INI Files** (em **Configure Profiles**), para `AppData/Local/SB/Saved/Config/WindowsNoEditor`. O UE4SS usa uma DLL proxy (`dwmapi.dll`) e precisa do `WINEDLLOVERRIDES=dwmapi=n,b` acima; o plugin não consegue defini-lo.
+
+### The Witcher 3
+
+Plugin do `basic_games` com uma alteração nossa (app IDs da Steam 292030 e 499450). A pasta de dados é a **raiz do jogo**, e não a `Mods` do upstream, porque os mods do Remastered (patch 5.0x) vêm para ser extraídos na raiz, com `mods/`, `dlc/` e `bin/` no topo. O instalador aceita esse formato direto e arruma os formatos antigos: pastas `mod*` soltas vão para `mods/`, pastas `dlc*` soltas para `dlc/`, um `.xml` de menu solto para `bin/config/r4game/user_config_matrix/pc`, uma pasta que embrulha tudo é desembrulhada, e readmes e imagens são descartados. Um arquivo sem nada reconhecível, ou com um `.exe`, abre a instalação manual. A instalação do Remastered traz só o executável DX12 (`bin/x64_dx12/witcher3.exe`), que o plugin usa quando não há `bin/x64`. O plugin **não** grava o `mods.settings` (prioridade e ativação dos mods no 5.02): a ordem segue a do próprio jogo. No Remastered, use só mods com a tag "Remastered Compatible" da Nexus.
+
+#### Script Merger
+
+O [Script Merger - Remastered](https://www.nexusmods.com/witcher3/mods/13076) (conferido com a 3.2.1) roda pelo Mod Organizer e junta os scripts dos mods ativos. Ele precisa do .NET 8 Desktop Runtime no prefixo do jogo: `protontricks 292030 dotnetdesktop8`. Para o merge ficar em um mod, e não na Overwrite, escolha esse mod nas configurações do executável.
+
+Se ele abrir com `System.ArgumentException: Parameter is not valid` em `StyledTreeView.RefreshItemMetrics`, o prefixo não tem uma fonte chamada **Segoe UI**. O Proton responde com Times New Roman, e o Script Merger recria a fonte e descarta a que ainda está em uso. Ponha uma fonte com o nome de família `Segoe UI` em `drive_c/windows/Fonts` do prefixo e abra o Script Merger de novo:
+
+- a `segoeui.ttf` de um Windows de que você tenha licença; ou
+- a [Selawik](https://github.com/microsoft/Selawik), fonte livre da Microsoft com as mesmas medidas, com a família renomeada para `Segoe UI` em um editor de fontes ou com o fontTools. Com o nome original ela não resolve.
 
 ## Criação de BSA/BA2
 

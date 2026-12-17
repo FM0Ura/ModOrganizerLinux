@@ -25,6 +25,8 @@ GAMES = {
     "1091500": ("Cyberpunk 2077", "bin/x64/Cyberpunk2077.exe", True),
     "1086940": ("Baldurs Gate 3", "bin/bg3.exe", True),
     "3489700": ("StellarBlade", "SB/Binaries/Win64/SB-Win64-Shipping.exe", True),
+    # Remastered: only the DX12 build
+    "292030": ("The Witcher 3", "bin/x64_dx12/witcher3.exe", True),
 }
 
 
