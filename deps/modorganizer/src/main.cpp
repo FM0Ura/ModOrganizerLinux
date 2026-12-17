@@ -13,6 +13,7 @@
 #ifndef _WIN32
 #include "linux/appimage_linux.h"
 #include "linux/displaycheck_linux.h"
+#include "linux/privatetemp_linux.h"
 #include "linux/selfupdate_linux.h"
 #include <QProcessEnvironment>
 #endif
@@ -36,6 +37,9 @@ int main(int argc, char* argv[])
   // that the application is gone (virtual file system unmounted, single-instance lock
   // released); only returns if that fails
   std::cout.flush();
+  // execv() does not run the atexit handlers: the private directory goes first (the
+  // process exits anyway if execv() fails)
+  privatetemp::remove();
   selfupdate::runPendingReexec();
 #endif
 
@@ -118,6 +122,12 @@ int run(int argc, char* argv[])
 
     return 1;
   }
+
+#ifndef _WIN32
+  // the private directory where the archives are extracted for the installers; only
+  // the primary process installs mods, a second one (an nxm link) only forwards
+  privatetemp::install();
+#endif
 
   // check if the command line wants to run something right now
   if (auto r = cl.runPostMultiProcess(multiProcess)) {

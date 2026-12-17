@@ -263,3 +263,45 @@ TEST_F(ArchiveFileTreeTest, InstalledTreeHasDirectories)
 
   EXPECT_EQ(backslashNames(out), std::vector<std::string>{});
 }
+
+TEST(ArchiveFileTreePaths, IsSafeArchivePath)
+{
+  EXPECT_TRUE(ArchiveFileTree::isSafeArchivePath("readme.txt"));
+  EXPECT_TRUE(ArchiveFileTree::isSafeArchivePath("textures\\armor\\a.dds"));
+  EXPECT_TRUE(ArchiveFileTree::isSafeArchivePath("a..b/c..txt"));
+
+  EXPECT_FALSE(ArchiveFileTree::isSafeArchivePath("/tmp/x.txt"));
+  EXPECT_FALSE(ArchiveFileTree::isSafeArchivePath("\\\\server\\share\\x.txt"));
+  EXPECT_FALSE(ArchiveFileTree::isSafeArchivePath("C:\\x.txt"));
+  EXPECT_FALSE(ArchiveFileTree::isSafeArchivePath("C:x.txt"));
+  EXPECT_FALSE(ArchiveFileTree::isSafeArchivePath("../x.txt"));
+  EXPECT_FALSE(ArchiveFileTree::isSafeArchivePath("a\\..\\..\\x.txt"));
+  EXPECT_FALSE(ArchiveFileTree::isSafeArchivePath("ok/../ok.txt"));
+}
+
+// the entries of an archive with an absolute path or a ".." component are not in the
+// tree: an installer never sees them, and they are not installed (an absolute path
+// without its leading "/" would otherwise land in the mod as tmp/...)
+TEST(ArchiveFileTreePaths, UnsafeEntriesAreNotInTheTree)
+{
+  TempDir tmp;
+  const auto zip = tmp.path() / "unsafe.zip";
+  writeZip(zip, {{"/tmp/mo2-tree-abs.txt", "abs"},
+                 {"../up.txt", "up"},
+                 {"sub/../../deep.txt", "deep"},
+                 {"ok.txt", "ok"}});
+
+  ::setenv("MO2_7Z_LIBRARY", MO2_TESTS_7Z, 0);
+  auto archive = CreateArchive();
+  ASSERT_TRUE(archive->isValid());
+  ASSERT_TRUE(archive->open(zip.wstring(), nullptr));
+
+  const auto tree = ArchiveFileTree::makeTree(*archive);
+  ASSERT_TRUE(tree);
+
+  EXPECT_TRUE(tree->find("ok.txt"));
+  EXPECT_FALSE(tree->find("tmp"));
+  EXPECT_FALSE(tree->find(".."));
+  EXPECT_FALSE(tree->find("sub"));
+  EXPECT_EQ(tree->size(), 1u);
+}

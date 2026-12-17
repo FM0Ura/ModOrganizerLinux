@@ -28,6 +28,12 @@ inline constexpr char Mo2listDesktopFileName[] =
 inline constexpr char Mo2listMimeType[]     = "application/x-mo2list";
 inline constexpr char Mo2listMimeFileName[] = "org.modorganizer.mo2list.xml";
 
+// the key of both desktop files with the version of Mod Organizer that wrote them:
+// without force, a desktop file of a newer or the same version whose program still
+// exists is kept (shouldRewrite()), so that an AppImage started from another folder
+// does not take the handler over
+inline constexpr char VersionKey[] = "X-ModOrganizer-Version";
+
 // what decides how the desktop file starts Mod Organizer
 struct Environment
 {
@@ -39,6 +45,8 @@ struct Environment
   bool inContainer = false;
   // QCoreApplication::applicationFilePath()
   QString executable;
+  // createVersionInfo().string(), written as VersionKey
+  QString version;
 };
 
 Environment currentEnvironment();
@@ -58,6 +66,33 @@ QString desktopFileContent(const Environment& env);
 
 // the desktop file of .mo2list files; throws like launcher()
 QString mo2listDesktopFileContent(const Environment& env);
+
+// the value of VersionKey in the [Desktop Entry] group of `content`, or empty
+QString desktopFileVersion(const QString& content);
+
+// the first argument of the Exec line in the [Desktop Entry] group of `content` (the
+// AppImage, distrobox or the executable), with the string escapes and the quoting
+// rules undone, or empty
+QString desktopFileProgram(const QString& content);
+
+// all the arguments of that Exec line, unquoted like desktopFileProgram()
+QStringList desktopFileArguments(const QString& content);
+
+// the program whose absence makes the desktop file stale: the executable after `--`
+// of a distrobox Exec line (distrobox itself is on the host, not in the container),
+// otherwise desktopFileProgram(); empty when there is none
+QString desktopFileTarget(const QString& content);
+
+// whether a desktop file of ours with `content` must be written again by
+// `runningVersion` without force: when it is empty, when its program does not exist,
+// when its version is missing or cannot be parsed or when it is older than
+// `runningVersion`; never throws
+bool shouldRewrite(const QString& content, bool programExists,
+                   const QString& runningVersion);
+
+// whether the program of an Exec line exists: an absolute path is a file, a name is
+// looked up in the PATH; empty is false
+bool programExists(const QString& program);
 
 // the shared-mime-info package of .mo2list files
 QString mo2listMimeXml();

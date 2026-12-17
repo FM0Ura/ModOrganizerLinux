@@ -137,6 +137,7 @@ set(_organizer_launch_sources
 	linux/exitcodes_linux.cpp
 	linux/hostdeps_linux.cpp
 	linux/loot_linux.cpp
+	linux/privatetemp_linux.cpp
 	linux/protonlauncher_linux.cpp
 	linux/spawn_linux.cpp
 	linux/vfsbridge_linux.cpp

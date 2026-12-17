@@ -194,6 +194,7 @@ version = "0.1.0"
 dependencies = [
  "fuser",
  "libc",
+ "log",
  "parking_lot",
  "rustix",
  "serde",
