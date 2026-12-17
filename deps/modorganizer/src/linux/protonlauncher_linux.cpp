@@ -7,9 +7,12 @@
 
 #include "vfsbridge_linux.h"
 
+#include <algorithm>
+
 #include <QFileInfo>
 #include <QObject>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 
 #include <uibase/linux/steam.h>
@@ -157,22 +160,21 @@ VfsSpawnRequest makeLaunch(const LaunchParameters& p)
 
   const bool batch = p.binary.suffix().compare("bat", Qt::CaseInsensitive) == 0 ||
                      p.binary.suffix().compare("cmd", Qt::CaseInsensitive) == 0;
-  r.argv           = batch ? QStringList{"umu-run", "cmd", "/c", program} + args
-                           : QStringList{"umu-run", program} + args;
+  r.argv = batch ? QStringList{"umu-run", "cmd", "/c", program} + args
+                 : QStringList{"umu-run", program} + args;
 
-  QStringList launcher{"WINEPREFIX=" + app->compatData, "GAMEID=umu-" + appId,
-                       "STORE=steam", "SteamAppId=" + appId,
-                       "SteamGameId=" + appId, "PROTONPATH=" + chosen->path,
-                       "STEAM_COMPAT_CLIENT_INSTALL_PATH=" + app->root,
-                       // the game drive (S:) of Proton, which the registry paths
-                       // Steam writes for the game use (SSEEdit); canonical
-                       // because umu keeps the library list only when it finds
-                       // a mount point above the game path, and /home may be a
-                       // symlink to /var/home (in a distrobox, they are
-                       // resolved as the host sees them)
-                       "STEAM_COMPAT_INSTALL_PATH=" +
-                           vfsbridge::hostCanonicalPath(app->gamePath),
-                       "STEAM_COMPAT_LIBRARY_PATHS=" + libraryPaths(*app)};
+  QStringList launcher{
+      "WINEPREFIX=" + app->compatData, "GAMEID=umu-" + appId, "STORE=steam",
+      "SteamAppId=" + appId, "SteamGameId=" + appId, "PROTONPATH=" + chosen->path,
+      "STEAM_COMPAT_CLIENT_INSTALL_PATH=" + app->root,
+      // the game drive (S:) of Proton, which the registry paths
+      // Steam writes for the game use (SSEEdit); canonical
+      // because umu keeps the library list only when it finds
+      // a mount point above the game path, and /home may be a
+      // symlink to /var/home (in a distrobox, they are
+      // resolved as the host sees them)
+      "STEAM_COMPAT_INSTALL_PATH=" + vfsbridge::hostCanonicalPath(app->gamePath),
+      "STEAM_COMPAT_LIBRARY_PATHS=" + libraryPaths(*app)};
 
   // the variables of the launcher always win: an executable (maybe imported from a
   // modlist) cannot point Proton, the prefix or umu somewhere else
@@ -191,7 +193,23 @@ VfsSpawnRequest makeLaunch(const LaunchParameters& p)
       own.append(e);
     }
   }
-  r.environment = launcher + own;
+  // a .NET installed on Linux sets DOTNET_ROOT to a Linux path, which the apphost of a
+  // .NET program follows in Wine instead of looking in the prefix (hostfxr.dll not
+  // found, exit code 0x80008083); the helper cannot unset a variable, but an empty
+  // one counts as unset, unless the executable sets its own
+  QStringList cleared;
+  const auto host = QProcessEnvironment::systemEnvironment();
+  for (const auto& name : host.keys()) {
+    const bool setByExecutable =
+        std::any_of(own.begin(), own.end(), [&](const QString& e) {
+          return e.startsWith(name + "=", Qt::CaseInsensitive);
+        });
+    if (name.startsWith("DOTNET_ROOT") && !setByExecutable) {
+      cleared.append(name + "=");
+    }
+  }
+
+  r.environment = launcher + cleared + own;
   r.winePrefix  = app->compatData;
 
   log::debug("{} runs with {} in {}", program, chosen->displayName, app->compatData);

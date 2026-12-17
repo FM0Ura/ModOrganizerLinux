@@ -55,6 +55,15 @@ certificados raiz embutidos no Chromium. Em hosts que não são baseados em Fedo
 autoridades certificadoras que você adicionou ao repositório do sistema não são confiáveis
 ali. Os downloads e a masterlist do LOOT usam o pacote de certificados do host.
 
+## Ferramenta .NET diz que falta o .NET
+
+Ferramentas .NET (Script Merger, Pandora, ...) precisam do runtime **no prefixo** do jogo:
+`protontricks <appid> -q dotnetdesktop8` (ou a versão que a ferramenta pede). Se você
+tem o .NET instalado no Linux, a variável `DOTNET_ROOT` dele aponta para um caminho do
+Linux. O Mod Organizer não a repassa aos programas Windows, para que eles achem o
+`C:\Program Files\dotnet` do prefixo. Para indicar outro lugar, defina `DOTNET_ROOT` no
+campo **Environment** do executável (grupo Proton).
+
 ## Outras limitações conhecidas
 
 - Se um programa iniciado pelo Mod Organizer travar, a interface do MO2 pode congelar
