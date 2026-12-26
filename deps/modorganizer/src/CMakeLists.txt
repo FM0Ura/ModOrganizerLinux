@@ -155,8 +155,10 @@ set(_organizer_desktop_sources
 	linux/displaycheck_linux.cpp
 	linux/nxmhandler_linux.cpp
 	nexuspage.cpp
+	settingsutilities.cpp
 	linux/secretstore_linux.cpp
-	linux/selfupdate_linux.cpp)
+	linux/selfupdate_linux.cpp
+	linux/settingsutilities_linux.cpp)
 
 # the modlists (export a profile as a .mo2list and import it): the model and the
 # code without interface. Append the .cpp files of modlists/ that do not use widgets.
