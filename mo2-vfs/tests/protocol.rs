@@ -299,6 +299,54 @@ fn root_without_create_layer_creates_in_real_directory() {
     assert_eq!(profile, ["plugins.txt"]);
 }
 
+/// Programs that save by deleting plugins.txt and writing it again (or moving a temporary
+/// file there) must end up writing the profile's file, not one in AppData/Local.
+#[test]
+fn recreated_file_mapping_reaches_the_profile() {
+    if !require_fuse() {
+        return;
+    }
+    let env = Env::new();
+    env.write("Local/Game/old.ini", "old");
+    env.write("profile/plugins.txt", "*Mod.esp");
+    let root = env.p("Local/Game");
+    let _g = MountGuard(root.clone());
+    let mut c = Client::start(&env);
+    let ev = c.request(json!({"op": "mount", "mappings": [{
+        "source": env.p("profile/plugins.txt"),
+        "destination": root.join("plugins.txt"),
+        "is_directory": false,
+        "create_target": false,
+    }]}));
+    assert_eq!(ev["event"], "ready", "{ev}");
+    let read = |p: PathBuf| fs::read_to_string(p).unwrap();
+    let mapped = root.join("plugins.txt");
+
+    fs::remove_file(&mapped).unwrap();
+    fs::write(root.join("Plugins.txt"), "*A.esp").unwrap();
+    assert_eq!(read(mapped.clone()), "*A.esp");
+    assert_eq!(read(env.p("profile/plugins.txt")), "*A.esp");
+
+    // delete, then move a temporary file into place; `mv` copies on EXDEV
+    fs::write(root.join("plugins.tmp"), "*B.esp").unwrap();
+    fs::remove_file(&mapped).unwrap();
+    let st = std::process::Command::new("mv")
+        .arg(root.join("plugins.tmp"))
+        .arg(&mapped)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert_eq!(read(mapped.clone()), "*B.esp");
+
+    assert_eq!(
+        c.request(json!({"op": "unmount"})),
+        json!({"event": "unmounted"})
+    );
+    assert_eq!(read(env.p("profile/plugins.txt")), "*B.esp");
+    assert!(!mapped.exists() && !root.join("Plugins.txt").exists());
+    assert!(!root.join("plugins.tmp").exists());
+}
+
 trait TapOp {
     fn tap_op(self, op: &str) -> Value;
 }

@@ -538,7 +538,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 - Novas, da revisão por tarefa da Fase 3 (a revisão final do branch pode corrigir algumas):
   - `uibase`: o formatador de log de `QVariant` segfaulta com um `QVariant` inválido (`typeName()` nulo); contornado gravando `QString()` em vez de inválido em `environment`.
   - `waitForAllUSVFSProcessesWithLock` pode girar sem pausa se um pid listado não aparecer em `/proc` (zumbi antes de ser reapado).
-- `mo2-vfs`, raiz só com mappings de arquivo (2026-10-18): `unlink plugins.txt` seguido de `create plugins.txt` apaga o arquivo do perfil e cria o novo na pasta real (o USVFS redirecionaria para o mapping); mesma classe do rename sobre mapping de arquivo (que já dá `EXDEV`). Não corrigido agora.
+- ~~`mo2-vfs`, raiz só com mappings de arquivo (2026-10-18): `unlink plugins.txt` seguido de `create plugins.txt` apaga o arquivo do perfil e cria o novo na pasta real (o USVFS redirecionaria para o mapping); mesma classe do rename sobre mapping de arquivo (que já dá `EXDEV`).~~ **Corrigido em 2026-12-26 (branch `fix-vfs-file-mapping-recreate`):** recriar o arquivo apagado grava no arquivo mapeado, e renomear um temporário para o lugar dele dá `EXDEV` mesmo depois do `unlink` (quem aceita cópia grava no mapeado). Sobra: se um `update` a quente chegar entre o `unlink` e o `create`, a origem não existe, a camada é ignorada e o arquivo novo vai para a pasta real.
 
 **Fase 4 (Ecossistema)**
 - Desenho `read64`/`readWinLong` + `static_assert` para substituir o guard de CI dos saves (o guard não vê `read(v)` deduzido nem grafias raras).
