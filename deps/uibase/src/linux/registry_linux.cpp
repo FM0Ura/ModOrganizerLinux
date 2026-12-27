@@ -11,6 +11,10 @@
 // - new text is written as UTF-8; UTF-16 files are refused (EILSEQ),
 // - a file without write permission for its owner is the equivalent of the read-only
 //   attribute: with a GUI, the same dialog as on Windows offers to clear it,
+// - an existing file is replaced with a rename, so that a write that fails halfway
+// (disk
+//   full, a crash) leaves the old one; it is written in place when it can't be replaced
+//   (see replaceFile()),
 // - failures return false with errno set.
 
 #include "log.h"
@@ -26,6 +30,8 @@
 
 #include <cctype>
 #include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <optional>
 #include <sys/stat.h>
@@ -88,14 +94,9 @@ namespace
     return data;
   }
 
-  bool writeFile(const QByteArray& path, const QByteArray& data)
+  // writes everything and closes the file, also on failure
+  bool writeAndClose(int fd, const QByteArray& data)
   {
-    const int fd =
-        ::open(path.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-    if (fd < 0) {
-      return false;
-    }
-
     const char* p   = data.constData();
     std::size_t len = static_cast<std::size_t>(data.size());
 
@@ -116,6 +117,79 @@ namespace
     }
 
     return ::close(fd) == 0;
+  }
+
+  // writes the data to a temporary file next to an existing file and renames it over
+  // the file; empty if the file has to be written in place instead: it doesn't exist
+  // yet, it has other hard links or another owner (a new file would lose them), the
+  // directory isn't writable, or it can't be renamed over (a file mapping of the
+  // virtual file system)
+  std::optional<bool> replaceFile(const QByteArray& path, const QByteArray& data)
+  {
+    // the file behind the symbolic links, which are kept
+    char* resolved = ::realpath(path.constData(), nullptr);
+    if (!resolved) {
+      return {};
+    }
+    const QByteArray target(resolved);
+    std::free(resolved);
+
+    struct stat st;
+    if (::stat(target.constData(), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_nlink != 1 || st.st_uid != ::geteuid()) {
+      return {};
+    }
+
+    // a rename only needs the permissions of the directory
+    if (::access(target.constData(), W_OK) != 0) {
+      return false;
+    }
+
+    QByteArray temp = target + ".XXXXXX";
+    const int fd    = ::mkostemp(temp.data(), O_CLOEXEC);
+    if (fd < 0) {
+      return {};
+    }
+
+    struct stat tempStat;
+    if (::fstat(fd, &tempStat) != 0 ||
+        (tempStat.st_gid != st.st_gid &&
+         ::fchown(fd, static_cast<uid_t>(-1), st.st_gid) != 0) ||
+        ::fchmod(fd, st.st_mode & 07777) != 0) {
+      ::close(fd);
+      ::unlink(temp.constData());
+      return {};
+    }
+
+    if (!writeAndClose(fd, data)) {
+      // writing in place would fail too, after emptying the file
+      const int e = errno;
+      ::unlink(temp.constData());
+      errno = e;
+      return false;
+    }
+
+    if (::rename(temp.constData(), target.constData()) != 0) {
+      ::unlink(temp.constData());
+      return {};
+    }
+
+    return true;
+  }
+
+  bool writeFile(const QByteArray& path, const QByteArray& data)
+  {
+    if (const auto r = replaceFile(path, data)) {
+      return *r;
+    }
+
+    const int fd =
+        ::open(path.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) {
+      return false;
+    }
+
+    return writeAndClose(fd, data);
   }
 
   std::optional<IniFile> parse(QByteArray data)

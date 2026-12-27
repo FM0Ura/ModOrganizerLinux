@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QString>
@@ -1255,6 +1256,55 @@ TEST_F(VfsConnectorTest, HungHelperWithAProgramKeepsTheMountUntilItIsGone)
   EXPECT_TRUE(vfs->isActive());
   EXPECT_EQ(readFile(m_state.path() / "count"), "2\n");
   expectCleanupAfterTheKillBeforeTheMount(m_state.path());
+}
+
+// before a run, plugins look at paths that may be inside the mount (__MO_Saves): with a
+// helper that doesn't answer that would block for ever, so the run must be refused
+// first
+TEST_F(VfsConnectorTest, CheckResponsiveFindsAStoppedHelper)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  qputenv("MO2_VFS_TIMEOUT_MS", "500");
+  qputenv("MO2_VFS_RECHECK_MS", "100");
+
+  const auto vfs = createVfsConnector();
+  EXPECT_NO_THROW(vfs->checkResponsive());  // nothing is mounted
+
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+  const auto program = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(program, 0);
+  EXPECT_NO_THROW(vfs->checkResponsive());
+
+  const auto helper = helperPid();
+  ASSERT_GT(helper, 0);
+  ASSERT_EQ(::kill(helper, SIGSTOP), 0);
+
+  // also the second time, when the file system is already known to be lost
+  for (int i = 0; i < 2; ++i) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    EXPECT_THROW(vfs->checkResponsive(), std::runtime_error);
+    EXPECT_LT(elapsed.elapsed(), 5000);
+    EXPECT_TRUE(vfs->isActive());
+  }
+
+  // told by the exception
+  EXPECT_TRUE(vfs->takeLostReason().isEmpty());
+
+  // the helper goes on and unmounts once the program ended
+  ::kill(helper, SIGCONT);
+  ::kill(program, SIGKILL);
+  EXPECT_TRUE(vfs->waitInactive(std::chrono::seconds(10)));
+  EXPECT_FALSE(mounted(l.data));
+  EXPECT_NO_THROW(vfs->checkResponsive());
 }
 
 // a hooked Run while the hung helper's root is still mounted fails and keeps the hung

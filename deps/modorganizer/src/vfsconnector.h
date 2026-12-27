@@ -66,6 +66,11 @@ public:
   // already mounted); throws std::runtime_error with the reason when it can't
   virtual void activate() {}
 
+  // throws std::runtime_error with the reason when the virtual file system is mounted
+  // but its helper doesn't answer: every access to a path inside the mount would then
+  // block for ever; called before code that may do that (the plugins, before a run)
+  virtual void checkResponsive() {}
+
   // the virtual file system stays mounted while this process group has processes
   virtual void watchProcessGroup(qint64 pgid) { Q_UNUSED(pgid); }
 

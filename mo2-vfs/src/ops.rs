@@ -234,7 +234,7 @@ pub fn unlink(tree: &mut Tree, layers: &Layers, parent: NodeId, name: &OsStr) ->
     }
     let vpath = tree.path_of(id);
     tree.remove(id);
-    tree.whiteout_path(&vpath);
+    tree.whiteout_path(&vpath, layers);
     Ok(())
 }
 
@@ -281,7 +281,7 @@ pub fn rmdir(tree: &mut Tree, layers: &Layers, parent: NodeId, name: &OsStr) -> 
     remove_real_dirs(tree, layers, id, None)?;
     let vpath = tree.path_of(id);
     tree.remove(id);
-    tree.whiteout_path(&vpath);
+    tree.whiteout_path(&vpath, layers);
     Ok(())
 }
 
@@ -562,7 +562,7 @@ pub fn rename(
         // Entries of the replaced node in other layers must stay hidden after a rebuild.
         record_replaced(tree, layers, d, &new_vpath, dest_layer);
     }
-    tree.whiteout_path(&old_vpath);
+    tree.whiteout_path(&old_vpath, layers);
     tree.move_node(src, new_parent, new_name);
     Ok(())
 }
@@ -623,6 +623,7 @@ mod tests {
     use super::*;
     use crate::layer::{Skip, open_layers};
     use crate::mapping::{LayerSpec, RootSpec};
+    use crate::tree::Whiteouts;
     use tempfile::TempDir;
 
     struct Fx {
@@ -985,7 +986,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("Textures/rock.dds")))
+                .contains_key(&crate::name::fold_path(Path::new("Textures/rock.dds")))
         );
     }
 
@@ -1042,7 +1043,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("textures")))
+                .contains_key(&crate::name::fold_path(Path::new("textures")))
         );
     }
 
@@ -1114,7 +1115,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("a.txt")))
+                .contains_key(&crate::name::fold_path(Path::new("a.txt")))
         );
         assert_eq!(fx.tree.node(id).parent, fx.tree.root());
     }
@@ -1204,7 +1205,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("skyrim.esm")))
+                .contains_key(&crate::name::fold_path(Path::new("skyrim.esm")))
         );
         let leftovers: Vec<_> = std::fs::read_dir(fx.p("overwrite"))
             .unwrap()
@@ -1505,6 +1506,58 @@ mod tests {
         assert_eq!(t.whiteouts(), fx.tree.whiteouts());
     }
 
+    /// A hot update can bring a mod that was not mounted when a name was hidden: its files
+    /// are news, only what was there at that moment stays hidden.
+    #[test]
+    fn mod_mounted_later_shows_a_name_that_was_hidden_before() {
+        let mut fx = std_fixture();
+        fx.rename("", "a.txt", "", "moved.txt").unwrap();
+        fx.unlink("textures", "rock.dds").unwrap();
+        fx.unlink("meshes", "tree.nif").unwrap();
+        fx.rmdir("", "meshes").unwrap();
+        for f in ["a.txt", "textures/rock.dds", "meshes/new.nif"] {
+            write(&fx.p("C"), f, "C");
+        }
+        let layers = |fx: &Fx, dirs: &[&str]| {
+            open_layers(&RootSpec {
+                mountpoint: fx.p("orig"),
+                layers: dirs
+                    .iter()
+                    .map(|d| spec(fx.p(d), "", true, *d == "overwrite"))
+                    .collect(),
+            })
+            .unwrap()
+        };
+        fn build(l: &Layers, w: &Whiteouts) -> Tree {
+            Tree::build_with(l, &Skip::default(), w)
+        }
+
+        // C has the lowest priority: what hides the others must not hide it
+        let with_c = layers(&fx, &["C", "A", "B", "overwrite"]);
+        let mut t = build(&with_c, fx.tree.whiteouts());
+        for f in ["a.txt", "textures/rock.dds", "meshes/new.nif"] {
+            let id = t.lookup(Path::new(f)).unwrap_or_else(|| panic!("{f}"));
+            assert_eq!(t.node(id).origin.layer, 1, "{f} comes from C");
+        }
+        assert!(t.lookup(Path::new("meshes/tree.nif")).is_none());
+
+        // without C, they are hidden again
+        let without_c = layers(&fx, &["A", "B", "overwrite"]);
+        let u = build(&without_c, t.whiteouts());
+        for f in ["a.txt", "textures/rock.dds", "meshes"] {
+            assert!(u.lookup(Path::new(f)).is_none(), "{f}");
+        }
+
+        // hidden again with C mounted: C's too, and still A's and B's
+        let parent = t.lookup(Path::new("textures")).unwrap();
+        unlink(&mut t, &with_c, parent, OsStr::new("rock.dds")).unwrap();
+        write(&fx.p("C"), "textures/rock.dds", "C");
+        let v = build(&with_c, t.whiteouts());
+        assert!(v.lookup(Path::new("textures/rock.dds")).is_none());
+        let v = build(&without_c, t.whiteouts());
+        assert!(v.lookup(Path::new("textures/rock.dds")).is_none());
+    }
+
     #[test]
     fn rename_over_higher_layer_file_stays_winning_after_rebuild() {
         let mut fx = std_fixture();
@@ -1515,7 +1568,7 @@ mod tests {
             !fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("b.txt")))
+                .contains_key(&crate::name::fold_path(Path::new("b.txt")))
         );
         let t = fx.rebuild();
         let n = t.node(t.lookup(Path::new("b.txt")).unwrap());

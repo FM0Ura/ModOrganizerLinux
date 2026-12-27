@@ -2191,6 +2191,25 @@ bool OrganizerCore::beforeRun(
     m_CurrentProfile->writeModlistNow(true);
   }
 
+  const auto vfsFailed = [this](const std::exception& e) {
+    log::error("{}", e.what());
+
+    // no dialog without a user interface (command line runs): it would wait for an
+    // answer nobody can give
+    if (m_UserInterface) {
+      QMessageBox::warning(m_UserInterface->mainWindow(), tr("Error"), e.what());
+    }
+  };
+
+  // the plugins and the mappings may look at paths inside the virtual file system,
+  // which would block for ever if it is mounted and its helper doesn't answer
+  try {
+    m_VFS->checkResponsive();
+  } catch (const std::exception& e) {
+    vfsFailed(e);
+    return false;
+  }
+
   if (!m_AboutToRun(binary.absoluteFilePath(), cwd, arguments)) {
     log::debug("start of \"{}\" cancelled by plugin", binary.absoluteFilePath());
     return false;
@@ -2206,13 +2225,7 @@ bool OrganizerCore::beforeRun(
     return false;
 #endif
   } catch (const std::exception& e) {
-    log::error("{}", e.what());
-
-    // no dialog without a user interface (command line runs): it would wait for an
-    // answer nobody can give
-    if (m_UserInterface) {
-      QMessageBox::warning(m_UserInterface->mainWindow(), tr("Error"), e.what());
-    }
+    vfsFailed(e);
     return false;
   }
 
@@ -2294,8 +2307,8 @@ std::vector<Mapping> OrganizerCore::fileMapping(const QString& profileName,
   }
 
   // the order is the priority: mods, local saves, overwrite, plugins
-  auto modMappings = buildModMappings(activeMods, dataMaps,
-                                      m_Settings.paths().overwrite(), customOverwrite);
+  auto modMappings   = buildModMappings(activeMods, dataMaps,
+                                        m_Settings.paths().overwrite(), customOverwrite);
   MappingType result = std::move(modMappings.mods);
 
   if (m_CurrentProfile->localSavesEnabled()) {
