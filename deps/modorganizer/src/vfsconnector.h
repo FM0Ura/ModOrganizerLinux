@@ -89,6 +89,10 @@ public:
     return true;
   }
 
+  // true while the file system is mounted for a program started by spawn() that still
+  // runs: it is not about to be unmounted, so waitInactive() would only time out
+  virtual bool keptByPrograms() const { return false; }
+
   // called in the thread of the connector's object when the file system was unmounted
   // (queued: skipped if it was activated again meanwhile); it must not call the
   // connector while a request of the connector is running (activate(),
@@ -98,6 +102,11 @@ public:
   // why the virtual file system stopped while it was mounted (the helper program ended
   // or stopped answering), once: empty when it didn't or when it was already taken
   virtual QString takeLostReason() { return {}; }
+
+  // called in the thread of the connector's object when there is a new reason for
+  // takeLostReason() that nobody took meanwhile; queued, with the same restriction as
+  // the callback above
+  virtual void setLostCallback(std::function<void()> f) { Q_UNUSED(f); }
 
   // starts a program through the helper (started if needed, without mounting) and
   // returns its pid; while mounted, its process group keeps the file system mounted;

@@ -7,10 +7,12 @@
 //! - `io_modes`: which open files the kernel reads by itself (FUSE passthrough).
 //! - `session`: one mount per root; opens the original layer fd before mounting; state file.
 //! - `spawn`: starts the programs of `spawn` requests in a process group of their own.
+//! - `helper`: ends another mo2-vfs that stopped answering.
 //! - `ipc`: line-delimited JSON protocol over stdin/stdout.
 //! - `bin/mo2-vfs.rs`: arguments, logging, signals and the `ipc` loop.
 
 pub mod fs;
+pub mod helper;
 pub mod inodes;
 mod io_modes;
 pub mod ipc;

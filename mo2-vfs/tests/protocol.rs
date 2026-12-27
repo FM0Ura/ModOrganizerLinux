@@ -1155,3 +1155,61 @@ fn list_mounts() {
     );
     c.request(json!({"op": "unmount"}));
 }
+
+/// A stopped helper never reads the end of its stdin: `--kill-helper` ends exactly the one
+/// of the `hello` event.
+#[test]
+fn kill_helper_ends_a_stopped_helper() {
+    let env = Env::new();
+    let start = || {
+        let mut child = env
+            .command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        (child, serde_json::from_str::<Value>(&line).unwrap())
+    };
+    let kill = |hello: &Value, later: u64| {
+        env.command()
+            .arg("--kill-helper")
+            .arg(hello["pid"].to_string())
+            .arg((hello["start_time"].as_u64().unwrap() + later).to_string())
+            .status()
+            .unwrap()
+            .success()
+    };
+
+    let (mut stopped, hello) = start();
+    let (mut other, _) = start();
+    assert_eq!(hello["pid"], stopped.id());
+    let pid = rustix::process::Pid::from_raw(stopped.id() as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::STOP).unwrap();
+
+    // another process with that pid: gone, nothing is signalled
+    assert!(kill(&hello, 1));
+    assert!(stopped.try_wait().unwrap().is_none());
+
+    assert!(kill(&hello, 0));
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(stopped.wait().unwrap().signal(), Some(9));
+    assert!(kill(&hello, 0));
+
+    assert!(other.try_wait().unwrap().is_none());
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+}
+
+#[test]
+fn kill_helper_needs_a_pid_and_a_start_time() {
+    let env = Env::new();
+    for args in [&["--kill-helper"][..], &["--kill-helper", "x", "1"]] {
+        let out = env.command().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}

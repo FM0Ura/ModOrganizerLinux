@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QProcess>
 #include <QString>
 #include <QTimer>
 
@@ -462,6 +463,103 @@ TEST_F(VfsConnectorTest, SpawnedProgramKeepsTheMountAndIsListed)
             "a.esp\nb.esp\noriginal.esm\ntextures\n");
   EXPECT_EQ(exitcodes::take(pid, std::chrono::seconds(2)), 0);
   EXPECT_TRUE(vfs->runningPrograms().empty());
+}
+
+// after an unlock the program still runs: waiting for the unmount would be useless;
+// once it ended, the unmount follows and is worth waiting for
+TEST_F(VfsConnectorTest, KeptByProgramsUntilTheyEnd)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  const auto vfs = createVfsConnector();
+  EXPECT_FALSE(vfs->keptByPrograms());
+
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+
+  // not one that runs without the file system
+  const auto unhooked = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(unhooked, 0);
+  EXPECT_FALSE(vfs->keptByPrograms());
+
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+  EXPECT_FALSE(vfs->keptByPrograms());
+
+  const auto first  = static_cast<pid_t>(vfs->spawn(r));
+  const auto second = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(first, 0);
+  ASSERT_GT(second, 0);
+  EXPECT_TRUE(vfs->keptByPrograms());
+
+  ::kill(unhooked, SIGKILL);
+  ::kill(first, SIGKILL);
+  EXPECT_TRUE(exitcodes::take(first, std::chrono::seconds(3)).has_value());
+  EXPECT_TRUE(vfs->keptByPrograms());  // the second one
+
+  ::kill(second, SIGKILL);
+  EXPECT_TRUE(exitcodes::take(second, std::chrono::seconds(3)).has_value());
+  EXPECT_FALSE(vfs->keptByPrograms());
+  EXPECT_TRUE(vfs->waitInactive(std::chrono::seconds(5)));
+  EXPECT_FALSE(mounted(l.data));
+}
+
+// closing Mod Organizer while a program uses the file system: it doesn't wait for the
+// helper, which goes on and unmounts by itself once the program ended
+TEST_F(VfsConnectorTest, ClosingDoesNotWaitForARunningProgram)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  auto vfs = createVfsConnector();
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+  const auto program = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(program, 0);
+  const auto helper = helperPid();
+  ASSERT_GT(helper, 0);
+
+  QElapsedTimer elapsed;
+  elapsed.start();
+  vfs.reset();
+  EXPECT_LT(elapsed.elapsed(), 1000);
+
+  // longer than the helper takes to notice the end of its standard input
+  processEvents(1200);
+  EXPECT_EQ(::kill(program, 0), 0);
+  EXPECT_TRUE(mounted(l.data));
+  EXPECT_TRUE(fs::exists(l.data / "a.esp"));
+
+  ::kill(program, SIGKILL);
+  for (int i = 0; i < 50 && helperPid() == helper; ++i) {
+    processEvents(100);
+  }
+  EXPECT_NE(helperPid(), helper);
+  EXPECT_FALSE(mounted(l.data));
+}
+
+// closing it with the file system mounted for no program: unmounted before it returns
+TEST_F(VfsConnectorTest, ClosingUnmountsWithoutPrograms)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  auto vfs = createVfsConnector();
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+  ASSERT_TRUE(mounted(l.data));
+
+  vfs.reset();
+  EXPECT_FALSE(mounted(l.data));
 }
 
 TEST_F(VfsConnectorTest, ActivateAfterUpdateMappingUpdatesOnce)
@@ -945,6 +1043,46 @@ TEST_F(VfsConnectorTest, HelperCrashWithWatchedGroupCleansUp)
   ::waitpid(pid, &status, 0);
 }
 
+// after an unlock nothing waits for the program any more: the connector says by itself
+// that the file system was lost
+TEST_F(VfsConnectorTest, LossCallsBackOnce)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  const auto vfs = createVfsConnector();
+  Release release{*vfs};
+  QStringList reasons;
+  vfs->setLostCallback([&] {
+    reasons.push_back(vfs->takeLostReason());
+  });
+
+  // an unmount that was asked for is not a loss
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+  vfs->releaseIfIdle();
+  processEvents(200);
+  EXPECT_TRUE(reasons.isEmpty());
+
+  vfs->activate();
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+  const auto program = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(program, 0);
+
+  const auto helper = helperPid();
+  ASSERT_GT(helper, 0);
+  ::kill(helper, SIGKILL);
+  EXPECT_TRUE(vfs->waitInactive(std::chrono::seconds(5)));
+  processEvents(200);
+  ::kill(program, SIGKILL);
+
+  ASSERT_EQ(reasons.size(), 1);
+  EXPECT_TRUE(reasons[0].contains("mo2-vfs ended")) << reasons[0].toStdString();
+}
+
 // the helper ended with its mount left behind, then an unhooked Run started a new
 // helper (spawn()): the next activation still cleans up the left mount first and, as it
 // can't be unmounted, fails instead of mounting over it
@@ -1256,6 +1394,33 @@ TEST_F(VfsConnectorTest, HungHelperWithAProgramKeepsTheMountUntilItIsGone)
   EXPECT_TRUE(vfs->isActive());
   EXPECT_EQ(readFile(m_state.path() / "count"), "2\n");
   expectCleanupAfterTheKillBeforeTheMount(m_state.path());
+}
+
+// a reason that was already taken is not told again
+TEST_F(VfsConnectorTest, TakenLossDoesNotCallBack)
+{
+  writeFile(m_state.path() / "mounts.json", R"({"roots":["/x/Data"]})");
+  fakeHelper(hungHelperScript(m_state.path()));
+  qputenv("MO2_VFS_TIMEOUT_MS", "300");
+
+  const auto vfs = createVfsConnector();
+  int called     = 0;
+  vfs->setLostCallback([&] {
+    ++called;
+  });
+
+  VfsSpawnRequest r;
+  r.argv             = {"true"};
+  r.workingDirectory = "/";
+  vfs->activate();
+  EXPECT_EQ(vfs->spawn(r), 1111);
+
+  EXPECT_THROW(vfs->checkResponsive(), std::runtime_error);  // takes it
+  processEvents(200);
+  EXPECT_EQ(called, 0);
+
+  writeFile(m_state.path() / "mounts.json", R"({"roots":[]})");
+  vfs->activate();  // ends the hung helper
 }
 
 // before a run, plugins look at paths that may be inside the mount (__MO_Saves): with a
@@ -1751,6 +1916,131 @@ TEST_F(VfsConnectorTest, HostBridgeRunsTheHelperThroughDistroboxHostExec)
   }
   qputenv("PATH", oldPath);
   EXPECT_TRUE(fs::exists(marker));
+}
+
+namespace
+{
+// Mod Organizer in a container: the helper is not the process it starts, which is only
+// a client whose end the helper sees as the end of its standard input
+struct HostBridge
+{
+  QByteArray oldPath = qgetenv("PATH");
+
+  explicit HostBridge(const fs::path& bin)
+  {
+    const auto hostExec = bin / "distrobox-host-exec";
+    fs::create_directories(bin);
+    std::ofstream(hostExec) << "#!/bin/sh\n\"$@\"\n";
+    fs::permissions(hostExec, fs::perms::owner_all);
+    qputenv("PATH", QFile::encodeName(q(bin)) + ":" + oldPath);
+    qputenv("MO2_VFS_BRIDGE", "host");
+  }
+
+  ~HostBridge() { qputenv("PATH", oldPath); }
+};
+
+bool isRunningHelper(pid_t pid)
+{
+  const auto stat = fs::path("/proc") / std::to_string(pid) / "stat";
+  const auto st   = procStat(stat);
+  return st.state != '?' && st.state != 'Z' &&
+         readFile(stat).find("(mo2-vfs)") != std::string::npos;
+}
+
+// the helper that wrote its state file in `dir`, stopped; it goes on (and ends, as its
+// client is gone) if the test failed to end it
+struct StoppedHelper
+{
+  pid_t pid = 0;
+
+  explicit StoppedHelper(const fs::path& dir)
+  {
+    for (const auto& e : fs::directory_iterator(dir)) {
+      const auto name = e.path().filename().string();
+      if (name.starts_with("state-")) {
+        pid = std::stoi(name.substr(6));
+      }
+    }
+    if (pid > 0 && isRunningHelper(pid)) {
+      ::kill(pid, SIGSTOP);
+    } else {
+      pid = 0;
+    }
+  }
+
+  ~StoppedHelper()
+  {
+    if (pid > 0 && isRunningHelper(pid)) {
+      ::kill(pid, SIGCONT);
+    }
+  }
+};
+}  // namespace
+
+// a stopped helper on the host that no program needs: ending its client is not enough,
+// its mount would stay
+TEST_F(VfsConnectorTest, HungHelperOnTheHostIsKilled)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  const HostBridge bridge(m_state.path() / "bin");
+  qputenv("MO2_VFS_BINARY", vfsBinary().toUtf8());
+  qputenv("MO2_VFS_TIMEOUT_MS", "500");
+
+  Layout l;
+  const auto vfs = createVfsConnector();
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+
+  const StoppedHelper helper(m_state.path());
+  ASSERT_GT(helper.pid, 0);
+  ASSERT_NE(helperPid(), helper.pid);  // not a child of this process
+
+  vfs->updateMapping(l.mapping());  // times out
+  EXPECT_FALSE(isRunningHelper(helper.pid));
+  EXPECT_FALSE(vfs->isActive());
+  EXPECT_FALSE(mounted(l.data));
+}
+
+// with a program that uses its mount, it is only killed once the mount is gone
+TEST_F(VfsConnectorTest, HungHelperOnTheHostIsKilledOnceItsMountIsGone)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  const HostBridge bridge(m_state.path() / "bin");
+  qputenv("MO2_VFS_BINARY", vfsBinary().toUtf8());
+  qputenv("MO2_VFS_TIMEOUT_MS", "500");
+  qputenv("MO2_VFS_RECHECK_MS", "100");
+
+  Layout l;
+  const auto vfs = createVfsConnector();
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+  const auto program = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(program, 0);
+
+  const StoppedHelper helper(m_state.path());
+  ASSERT_GT(helper.pid, 0);
+
+  vfs->updateMapping(l.mapping());  // times out
+  processEvents(500);
+  EXPECT_TRUE(isRunningHelper(helper.pid));
+  EXPECT_TRUE(vfs->isActive());
+
+  // as the user is told to do
+  EXPECT_EQ(QProcess::execute("fusermount3", {"-uz", q(l.data)}), 0);
+  EXPECT_TRUE(vfs->waitInactive(std::chrono::seconds(10)));
+  EXPECT_FALSE(isRunningHelper(helper.pid));
+
+  // only the helper: its programs go on
+  EXPECT_EQ(::kill(program, 0), 0);
+  ::kill(program, SIGKILL);
 }
 
 TEST_F(VfsConnectorTest, ParamsSkipListsAreSent)

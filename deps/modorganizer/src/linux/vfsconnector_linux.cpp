@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -156,6 +157,45 @@ std::optional<QStringList> parseMountedRoots(const QByteArray& output)
   return std::nullopt;
 }
 
+// runs `mo2-vfs --kill-helper` where the helper runs (the host), which ends exactly
+// that process, if it still is the same one, and waits for its end
+void killRemoteHelper(const VfsClient::RemoteHelper& helper)
+{
+  const auto binary = vfsBinary();
+
+  QProcess process;
+  process.setProcessChannelMode(QProcess::SeparateChannels);
+
+  try {
+    const auto cmd =
+        vfsbridge::helperCommand(binary, {"--kill-helper", QString::number(helper.pid),
+                                          QString::number(helper.startTime)});
+    process.start(cmd.program, cmd.arguments);
+  } catch (const std::exception& e) {
+    log::warn("cannot end mo2-vfs {}: {}", helper.pid, e.what());
+    return;
+  }
+
+  if (!process.waitForStarted(5000)) {
+    log::warn("cannot run {} --kill-helper: {}", binary, process.errorString());
+    return;
+  }
+
+  process.closeWriteChannel();
+
+  if (!process.waitForFinished(10000)) {
+    log::warn("{} --kill-helper did not finish in time", binary);
+    process.kill();
+    process.waitForFinished(2000);
+    return;
+  }
+
+  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+    log::warn("mo2-vfs {} could not be ended: {}", helper.pid,
+              QString::fromUtf8(process.readAllStandardError()).trimmed());
+  }
+}
+
 // the mo2-vfs mount points of the mount namespace of the helper (`mo2-vfs
 // --list-mounts`: on the host, when Mod Organizer is in a container); nothing when the
 // mount table could not be read
@@ -208,7 +248,9 @@ public:
     });
   }
 
-  // a recheck that is running is killed, without its callbacks
+  // a recheck that is running is killed, without its callbacks; the helper ends (and
+  // unmounts) by itself: at once, or, without waiting for it here, when the last
+  // program that uses the mount ends
   ~LinuxVfsConnector() override
   {
     m_recheck.stop();
@@ -220,6 +262,8 @@ public:
       delete m_recheckProcess;
       m_recheckProcess = nullptr;
     }
+
+    resetClient();
   }
 
   void updateMapping(const MappingType& mapping) override
@@ -376,6 +420,13 @@ public:
     return m_active || m_activating || !m_leftMounted.isEmpty();
   }
 
+  // the ends of the programs of a helper that was lost are not known: they count as
+  // running until its mount is gone, which such a helper doesn't unmount either
+  bool keptByPrograms() const override
+  {
+    return (m_active || !m_leftMounted.isEmpty()) && !m_programs.empty();
+  }
+
   QString takeLostReason() override { return std::exchange(m_lostReason, {}); }
 
   bool waitInactive(std::chrono::milliseconds timeout) override
@@ -409,6 +460,11 @@ public:
     m_deactivated = std::move(f);
   }
 
+  void setLostCallback(std::function<void()> f) override
+  {
+    m_lostCallback = std::move(f);
+  }
+
   qint64 spawn(const VfsSpawnRequest& request) override
   {
     // the program expects the virtual file system: activate() mounted it for this
@@ -418,7 +474,7 @@ public:
 
     if (m_client && !m_client->running()) {
       helperLost("mo2-vfs is not running");
-      m_client.reset();
+      resetClient();
 
       if (hooked) {
         // a new helper would start it without the virtual file system: it would see,
@@ -467,6 +523,7 @@ public:
     if (m_active) {
       // its process group keeps the mount: releaseIfIdle() must not unmount
       ++m_watched;
+      m_programs.insert(pid);
     }
 
     return pid;
@@ -574,6 +631,7 @@ private:
     m_mappingSent         = false;
     m_watched             = 0;
     m_pendingDeactivation = false;
+    m_programs.clear();
     m_leftMounted.clear();
     m_recheck.stop();
 
@@ -662,7 +720,7 @@ private:
     if (m_client && !m_client->exited()) {
       // a hung helper; its exited handler comes back here
       log::error("killing mo2-vfs, which stopped answering: {}", reason);
-      m_client->kill();
+      killClient();
     }
 
     if (m_active || m_activating || !m_leftMounted.isEmpty()) {
@@ -732,6 +790,7 @@ private:
     } else if (!m_lostReason.contains(why)) {
       m_lostReason += "; " + why;
     }
+    queueLostCallback();
 
     m_active      = false;
     m_watched     = 0;
@@ -803,7 +862,7 @@ private:
 
       // its end is not a loss (the exited handler would report one while activating)
       m_client->setExitedHandler(nullptr);
-      m_client->kill();
+      killClient();
     }
 
     m_client.reset();
@@ -887,6 +946,26 @@ private:
     deadline->start(10000);
   }
 
+  // kills the helper, which stopped answering; in a container the client is only its
+  // bridge to the host, and a stopped helper never sees that it is gone
+  void killClient()
+  {
+    const auto remote = m_client->remoteHelper();
+    m_client->kill();
+    if (remote.pid > 0) {
+      killRemoteHelper(remote);
+    }
+  }
+
+  // discards the client, which waits for the helper to end, unless a program keeps it
+  void resetClient()
+  {
+    if (m_client && keptByPrograms()) {
+      m_client->leaveRunning();
+    }
+    m_client.reset();
+  }
+
   void start()
   {
     const auto binary = vfsBinary();
@@ -911,9 +990,10 @@ private:
     const auto cmd = vfsbridge::helperCommand(binary, args);
     auto client    = std::make_unique<VfsClient>(cmd.program, cmd.arguments);
 
-    client->setProgramExitedHandler([](qint64 pid, int code) {
+    client->setProgramExitedHandler([this](qint64 pid, int code) {
       log::debug("program {} ended with {}", pid, code);
       exitcodes::record(pid, code);
+      m_programs.erase(pid);
     });
 
     client->setUnmountedHandler([this] {
@@ -956,7 +1036,22 @@ private:
   {
     if (m_active && m_lostReason.isEmpty()) {
       m_lostReason = reason;
+      queueLostCallback();
     }
+  }
+
+  // in the thread of the connector, once the reason is complete (keepLeftMounted() may
+  // add to it) and unless it was taken meanwhile
+  void queueLostCallback()
+  {
+    QMetaObject::invokeMethod(
+        &m_context,
+        [this] {
+          if (m_lostCallback && !m_lostReason.isEmpty()) {
+            m_lostCallback();
+          }
+        },
+        Qt::QueuedConnection);
   }
 
   // nothing is mounted any more
@@ -971,6 +1066,7 @@ private:
     m_active  = false;
     m_watched = 0;
     m_leftMounted.clear();
+    m_programs.clear();
 
     m_pendingDeactivation = true;
     queueDeactivatedCallback();
@@ -1027,9 +1123,13 @@ private:
   int m_watched          = 0;
   unsigned m_generation  = 0;
 
+  // the programs started by spawn() for the current mount that have not ended
+  std::set<qint64> m_programs;
+
   // a deactivation callback is due (delivered once, by the first queued one that runs)
   bool m_pendingDeactivation = false;
   std::function<void()> m_deactivated;
+  std::function<void()> m_lostCallback;
 };
 
 std::unique_ptr<VfsConnector> createVfsConnector()
