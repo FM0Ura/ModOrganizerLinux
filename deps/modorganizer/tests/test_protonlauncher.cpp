@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QProcessEnvironment>
 #include <QTemporaryDir>
 
 namespace
@@ -30,6 +31,14 @@ protected:
     m_oldBridge = qgetenv("MO2_VFS_BRIDGE");
     qputenv("MO2_VFS_BRIDGE", "direct");
     qputenv("HOME", QFile::encodeName(m_tmp.path()));
+    // the .NET variables of whoever runs the tests must not leak into them
+    const auto host = QProcessEnvironment::systemEnvironment();
+    for (const auto& name : host.keys()) {
+      if (name.startsWith("DOTNET_ROOT")) {
+        m_oldDotnet.append({name.toLocal8Bit(), host.value(name).toLocal8Bit()});
+        qunsetenv(name.toLocal8Bit().constData());
+      }
+    }
     m_steam = m_tmp.path() + "/.local/share/Steam";
     m_game  = m_steam + "/steamapps/common/Skyrim Special Edition";
     write(m_steam + "/steamapps/appmanifest_489830.acf",
@@ -50,6 +59,11 @@ protected:
   {
     qputenv("HOME", m_oldHome);
     qputenv("MO2_VFS_BRIDGE", m_oldBridge);
+    qunsetenv("DOTNET_ROOT");
+    qunsetenv("DOTNET_ROOT_X64");
+    for (const auto& [name, value] : m_oldDotnet) {
+      qputenv(name.constData(), value);
+    }
   }
 
   proton::LaunchParameters exe(const QString& rel, const QString& args = {})
@@ -63,6 +77,7 @@ protected:
 
   QTemporaryDir m_tmp;
   QByteArray m_oldHome, m_oldBridge;
+  QList<std::pair<QByteArray, QByteArray>> m_oldDotnet;
   QString m_steam, m_game;
 };
 }  // namespace
@@ -178,10 +193,15 @@ TEST_F(ProtonLauncher, ExecutableSettingsWin)
 TEST_F(ProtonLauncher, LauncherVariablesWinOverTheExecutable)
 {
   auto p        = exe("SkyrimSE.exe");
-  p.environment = {"PROTONPATH=/evil", "WINEPREFIX=/evil",  "GAMEID=evil",
-                   "STORE=evil",       "SteamAppId=1",      "SteamGameId=1",
+  p.environment = {"PROTONPATH=/evil",
+                   "WINEPREFIX=/evil",
+                   "GAMEID=evil",
+                   "STORE=evil",
+                   "SteamAppId=1",
+                   "SteamGameId=1",
                    "STEAM_COMPAT_CLIENT_INSTALL_PATH=/evil",
-                   "STEAM_COMPAT_LIBRARY_PATHS=/evil", "DXVK_HUD=fps"};
+                   "STEAM_COMPAT_LIBRARY_PATHS=/evil",
+                   "DXVK_HUD=fps"};
   const auto r  = proton::makeLaunch(p);
 
   for (const auto& e : r.environment) {
@@ -189,8 +209,8 @@ TEST_F(ProtonLauncher, LauncherVariablesWinOverTheExecutable)
   }
   EXPECT_FALSE(r.environment.contains("SteamAppId=1"));
   EXPECT_FALSE(r.environment.contains("SteamGameId=1"));
-  EXPECT_TRUE(r.environment.contains("WINEPREFIX=" + m_steam +
-                                     "/steamapps/compatdata/489830"));
+  EXPECT_TRUE(
+      r.environment.contains("WINEPREFIX=" + m_steam + "/steamapps/compatdata/489830"));
   EXPECT_TRUE(r.environment.contains("PROTONPATH=" + m_steam +
                                      "/steamapps/common/Proton - Experimental"));
   EXPECT_TRUE(r.environment.contains("SteamAppId=489830"));
@@ -274,6 +294,40 @@ TEST_F(ProtonLauncher, NoGameAppId)
     const std::string m = e.what();
     EXPECT_NE(m.find("no Steam app ID"), std::string::npos) << m;
   }
+}
+
+TEST_F(ProtonLauncher, HostDotnetRootIsClearedForWindowsPrograms)
+{
+  // a .NET SDK installed on Linux points DOTNET_ROOT to a Linux path; in Wine, the
+  // apphost of a .NET program follows it and does not find the runtime of the prefix
+  qputenv("DOTNET_ROOT", "/home/user/.dotnet");
+  qputenv("DOTNET_ROOT_X64", "/home/user/.dotnet");
+  auto p        = exe("SkyrimSE.exe");
+  p.environment = {"DXVK_HUD=fps"};
+  const auto r  = proton::makeLaunch(p);
+  EXPECT_TRUE(r.environment.contains("DOTNET_ROOT="));
+  EXPECT_TRUE(r.environment.contains("DOTNET_ROOT_X64="));
+  EXPECT_EQ(r.environment.last(), "DXVK_HUD=fps");
+}
+
+TEST_F(ProtonLauncher, DotnetRootOfTheExecutableWins)
+{
+  qputenv("DOTNET_ROOT", "/home/user/.dotnet");
+  auto p        = exe("SkyrimSE.exe");
+  p.environment = {R"(DOTNET_ROOT=C:\Program Files\dotnet)"};
+  const auto r  = proton::makeLaunch(p);
+  EXPECT_FALSE(r.environment.contains("DOTNET_ROOT="));
+  EXPECT_EQ(r.environment.last(), R"(DOTNET_ROOT=C:\Program Files\dotnet)");
+}
+
+TEST_F(ProtonLauncher, NativeProgramsKeepTheHostDotnetRoot)
+{
+  qputenv("DOTNET_ROOT", "/home/user/.dotnet");
+  write(m_tmp.path() + "/tool.sh", "#!/bin/sh\n");
+  proton::LaunchParameters p;
+  p.binary     = QFileInfo(m_tmp.path() + "/tool.sh");
+  const auto r = proton::makeLaunch(p);
+  EXPECT_TRUE(r.environment.isEmpty());
 }
 
 TEST_F(ProtonLauncher, NativeProgramsRunDirectly)

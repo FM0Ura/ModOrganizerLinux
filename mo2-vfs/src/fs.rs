@@ -1,15 +1,16 @@
 //! The `fuser::Filesystem` implementation: inode -> node -> real file.
 
 use crate::inodes::Inodes;
-use crate::layer::Layers;
+use crate::io_modes::{Conflict, IoModes, LATE_RELEASE, RealFile};
+use crate::layer::{LayerId, Layers};
 use crate::name::{Key, fold, fold_path};
 use crate::ops;
-use crate::tree::{Kind, NodeId, Origin, Tree, Whiteouts};
+use crate::tree::{Changed, Kind, NodeId, Origin, Tree, Whiteouts};
 use fuser::{
     BackingId, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
-    InitFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, RenameFlags, ReplyAttr,
-    ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs,
-    ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
+    InitFlags, IoctlFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, RenameFlags, ReplyAttr,
+    ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyIoctl, ReplyOpen,
+    ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
 use parking_lot::{Mutex, RwLock};
 use rustix::fs::{
@@ -20,10 +21,10 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub struct VfsOptions {
@@ -47,8 +48,9 @@ impl Default for VfsOptions {
 /// Lock order is always `tree`, then `inodes` (never the other way round, and never the tree
 /// write lock while holding `inodes`). `handles`/`io_modes` are leaf locks. The tree write
 /// lock is held only around the `ops::*` call and the inode bookkeeping that must be atomic
-/// with it, never during `pread`/`pwrite`/`fsync`. Kernel notifications are sent after the
-/// reply and with no lock held.
+/// with it, never during `pread`/`pwrite`/`fsync`. Kernel notifications are sent from
+/// their own thread, with no lock held.
+/// Two roots are never locked at once.
 pub struct VfsShared {
     pub tree: RwLock<Tree>,
     pub inodes: Mutex<Inodes>,
@@ -65,9 +67,8 @@ pub struct VfsShared {
     /// What the real file looked like at the last open of each inode (see `do_open`).
     stamps: Mutex<HashMap<u64, Stamp>>,
     pub handles: Mutex<HashMap<u64, Arc<OwnedFd>>>,
-    /// Kernel passthrough backing ids, alive as long as their file handle.
-    /// The kernel I/O mode of every inode with open files (see `IoMode`).
-    io_modes: Mutex<HashMap<u64, IoMode>>,
+    /// The kernel I/O mode of every inode with open files.
+    io_modes: IoModes<Arc<BackingId>>,
     next_fh: AtomicU64,
     /// False once passthrough was found unavailable (or never requested).
     pub passthrough: AtomicBool,
@@ -76,6 +77,51 @@ pub struct VfsShared {
     pub options: VfsOptions,
     /// Set by the session once mounted; used for cache invalidation.
     pub notifier: OnceLock<fuser::Notifier>,
+    /// The other roots of the session: a source may be mapped into more than one.
+    pub peers: OnceLock<Vec<Weak<VfsShared>>>,
+}
+
+/// The real files and directories an operation changed. The same file may be behind other
+/// paths, in this root or in another (see `Tree::sync_real`).
+#[derive(Default)]
+struct RealChange {
+    /// Deleted or moved away (if they still exist, nothing happened to them).
+    gone: Vec<PathBuf>,
+    /// Created, replaced or moved into place; a directory comes before its contents.
+    made: Vec<PathBuf>,
+    /// The layer of `made`.
+    layer: LayerId,
+}
+
+impl RealChange {
+    fn made(tree: &Tree, layers: &Layers, id: NodeId) -> RealChange {
+        let mut real = RealChange {
+            layer: tree.node(id).origin.layer,
+            ..RealChange::default()
+        };
+        real.add_made(tree, layers, id);
+        real
+    }
+
+    fn add_made(&mut self, tree: &Tree, layers: &Layers, id: NodeId) {
+        self.made.extend(real_paths(tree, layers, id));
+        for (child, _) in tree.children(id) {
+            self.add_made(tree, layers, child);
+        }
+    }
+}
+
+/// The real files or directories behind a node (more than one for a merged directory).
+fn real_paths(tree: &Tree, layers: &Layers, id: NodeId) -> Vec<PathBuf> {
+    let node = tree.node(id);
+    let origins = match node.kind {
+        Kind::File => std::slice::from_ref(&node.origin),
+        Kind::Dir => &node.dir_origins,
+    };
+    origins
+        .iter()
+        .filter_map(|o| Some(layers.list.get(o.layer)?.real_path(&o.rel)))
+        .collect()
 }
 
 impl VfsShared {
@@ -89,6 +135,11 @@ impl VfsShared {
     /// holding the tree lock (read) together with whatever is copied from the tree.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// Number of files counted as open in the kernel (inodes, not handles).
+    pub fn open_files(&self) -> usize {
+        self.io_modes.len()
     }
 
     /// Replaces tree and layers together if no operation touched the tree since `generation`
@@ -124,6 +175,96 @@ impl VfsShared {
         let old_layers = std::mem::replace(&mut *self.layers.write(), layers);
         (old_tree, old_layers)
     }
+
+    /// Applies `real` to the tree (locked by the caller).
+    fn sync(&self, tree: &mut Tree, real: &RealChange, own: bool) -> Vec<Changed> {
+        let layers = self.layers();
+        let mut out = Vec::new();
+        for path in &real.gone {
+            out.extend(tree.sync_real(&layers, path, true, None));
+        }
+        for path in &real.made {
+            out.extend(tree.sync_real(&layers, path, false, own.then_some(real.layer)));
+        }
+        out
+    }
+
+    /// Applies `real` to the other roots, one lock at a time, and tells the kernel about
+    /// what changed there and in this root (`own`).
+    fn share(&self, own: Vec<Changed>, real: &RealChange) {
+        self.forget_cached(&own);
+        for peer in self.peers.get().into_iter().flatten() {
+            let Some(peer) = peer.upgrade() else { continue };
+            let changed = {
+                let mut tree = peer.tree.write();
+                // Before looking: an update that scanned the disk earlier must scan again.
+                peer.generation.fetch_add(1, Ordering::AcqRel);
+                let changed = peer.sync(&mut tree, real, false);
+                if !changed.is_empty() {
+                    peer.version.fetch_add(1, Ordering::AcqRel);
+                }
+                changed
+            };
+            peer.forget_cached(&changed);
+        }
+    }
+
+    /// Drops what the kernel cached about `changed`: the attributes, the names and the
+    /// listings of their directories.
+    fn forget_cached(&self, changed: &[Changed]) {
+        if changed.is_empty() {
+            return;
+        }
+        let mut stale = Vec::new();
+        {
+            let inodes = self.inodes.lock();
+            let known = |key: &[u8]| -> Vec<u64> {
+                let aliases = inodes.aliases().filter(|(_, k)| k.0 == key);
+                let aliases = aliases.map(|(ino, _)| ino);
+                inodes.ino_of(key).into_iter().chain(aliases).collect()
+            };
+            for c in changed {
+                let cut = c.key.0.iter().rposition(|&b| b == b'/');
+                stale.extend(known(&c.key.0).into_iter().map(|ino| (ino, None)));
+                for ino in known(&c.key.0[..cut.unwrap_or(0)]) {
+                    stale.push((ino, None));
+                    stale.extend(c.names.iter().map(|n| (ino, Some(n.clone()))));
+                }
+            }
+        }
+        // Whoever asked may use the other path right after the answer. The wait is bounded:
+        // two operations at once, one in each directory, would otherwise wait for each other.
+        if let Some(done) = self.invalidate(stale) {
+            let _ = done.recv_timeout(INVALIDATION_WAIT);
+        }
+    }
+
+    /// Tells the kernel to forget names (`Some`) of a directory, or the attributes and
+    /// listing (`None`) of an inode. Sent from a short-lived thread: the notification needs
+    /// the parent's inode lock, which the kernel may hold while the request being answered
+    /// is in flight. The receiver ends when it is done.
+    fn invalidate(&self, stale: Vec<(u64, Option<OsString>)>) -> Option<mpsc::Receiver<()>> {
+        if stale.is_empty() {
+            return None;
+        }
+        let notifier = self.notifier.get().cloned()?;
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("mo2-vfs-inval".into())
+            .spawn(move || {
+                let _tx = tx;
+                for (ino, name) in stale {
+                    let _ = match name {
+                        Some(name) => notifier.inval_entry(INodeNo(ino), &name),
+                        None => notifier.inval_inode(INodeNo(ino), 0, 0),
+                    };
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "cannot start the cache invalidation thread");
+        }
+        Some(rx)
+    }
 }
 
 pub struct Vfs {
@@ -141,25 +282,6 @@ struct Listing {
     entries: Vec<(u64, FileType, OsString)>,
 }
 
-/// How the kernel does I/O on an inode's open files. With FUSE passthrough the kernel
-/// allows, per inode, either cached opens (served by this daemon, through the page cache) or
-/// passthrough opens that all share one backing file, never both at once (a mismatch fails
-/// the open with EIO). Counted from the open/create replies to `release`; `release` arrives
-/// after the kernel has let go of the file, so the count can only be late, and a late count
-/// at worst reuses a backing the kernel no longer holds, which it accepts.
-enum IoMode {
-    /// Open files served by the daemon.
-    Cached(usize),
-    Passthrough {
-        backing: Arc<BackingId>,
-        /// Device and inode of the backing file.
-        file: (u64, u64),
-        /// The backing file is open for writing too.
-        writable: bool,
-        open: usize,
-    },
-}
-
 /// Identity and change times of a real file: equal stamps mean the content the kernel
 /// cached at one open is still the content at the next.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,7 +289,7 @@ struct Stamp([i64; 7]);
 
 impl Stamp {
     /// Device and inode.
-    fn file(&self) -> (u64, u64) {
+    fn file(&self) -> RealFile {
         (self.0[0] as u64, self.0[1] as u64)
     }
 
@@ -184,6 +306,9 @@ impl Stamp {
         ])
     }
 }
+
+/// Longest wait for the kernel to drop what it cached about the other paths of a file.
+const INVALIDATION_WAIT: Duration = Duration::from_millis(50);
 
 /// Most stamps kept; past that they are dropped (the next opens then just reread).
 const MAX_STAMPS: usize = 1 << 20;
@@ -209,6 +334,20 @@ struct Snap {
 }
 
 type Res<T> = Result<T, Errno>;
+
+/// The inode has passthrough files open.
+struct PassthroughOpen(u64);
+
+/// A file just created, already counted as open in `io_modes`.
+struct NewFile {
+    ino: u64,
+    origin: Origin,
+    layers: Arc<Layers>,
+    fd: OwnedFd,
+    /// What the creation changed at other paths of this root (see `VfsShared::share`).
+    own: Vec<Changed>,
+    real: RealChange,
+}
 
 fn errno(e: rustix::io::Errno) -> Errno {
     Errno::from_i32(e.raw_os_error())
@@ -284,12 +423,13 @@ impl Vfs {
                 listings: Mutex::new(HashMap::new()),
                 stamps: Mutex::new(HashMap::new()),
                 handles: Mutex::new(HashMap::new()),
-                io_modes: Mutex::new(HashMap::new()),
+                io_modes: IoModes::new(),
                 next_fh: AtomicU64::new(1),
                 passthrough: AtomicBool::new(passthrough),
                 passthrough_refused: AtomicBool::new(false),
                 options,
                 notifier: OnceLock::new(),
+                peers: OnceLock::new(),
             }),
         }
     }
@@ -491,7 +631,7 @@ impl Vfs {
             .key_of(ino)
             .cloned()
             .ok_or(Errno::ENOENT)?;
-        let (fd, layers, origin) = {
+        let fd = {
             let tree = self.shared.tree.read();
             let id = tree.lookup_folded(&key).ok_or(Errno::ENOENT)?;
             let node = tree.node(id);
@@ -500,8 +640,7 @@ impl Vfs {
             }
             let layers = self.shared.layers();
             // Editing mod and original files in place is allowed (spec 1.1): no copy-up.
-            let fd = ops::open(&layers, node, open_oflags(flags.0)).map_err(errno)?;
-            (fd, layers, node.origin.clone())
+            ops::open(&layers, node, open_oflags(flags.0)).map_err(errno)?
         };
         let stamp = fstat(&fd).ok().map(|st| Stamp::of(&st));
         let mut keep_cache = match stamp {
@@ -514,47 +653,19 @@ impl Vfs {
             }
             None => false,
         };
-        let backing = {
-            let mut modes = self.shared.io_modes.lock();
-            match modes.get_mut(&ino) {
-                Some(IoMode::Cached(open)) => {
-                    *open += 1;
-                    None
+        let backing = self
+            .shared
+            .io_modes
+            .open(ino, stamp.map(|s| s.file()), || {
+                if writable
+                    || !self.shared.options.try_passthrough
+                    || !self.shared.passthrough.load(Ordering::Relaxed)
+                {
+                    return None;
                 }
-                Some(IoMode::Passthrough {
-                    backing,
-                    file,
-                    writable: backing_writable,
-                    open,
-                }) => {
-                    // The kernel needs this open to use the same backing file. Refused when
-                    // the name now leads to another real file (an update while the old one
-                    // is open) or when writing through a read-only backing file.
-                    if stamp.map(|s| s.file()) != Some(*file) || (writable && !*backing_writable) {
-                        return Err(Errno::ETXTBSY);
-                    }
-                    *open += 1;
-                    Some(backing.clone())
-                }
-                None => {
-                    let mode = if !writable
-                        && self.shared.options.try_passthrough
-                        && self.shared.passthrough.load(Ordering::Relaxed)
-                    {
-                        self.new_backing(reply, &fd, &layers, &origin, stamp)
-                    } else {
-                        None
-                    };
-                    let mode = mode.unwrap_or(IoMode::Cached(1));
-                    let backing = match &mode {
-                        IoMode::Passthrough { backing, .. } => Some(backing.clone()),
-                        IoMode::Cached(_) => None,
-                    };
-                    modes.insert(ino, mode);
-                    backing
-                }
-            }
-        };
+                self.new_backing(reply, &fd, stamp)
+            })
+            .map_err(|Conflict| Errno::ETXTBSY)?;
         // The kernel accepts no page cache flag with passthrough (there is no page cache).
         if backing.is_some() {
             keep_cache = false;
@@ -564,43 +675,19 @@ impl Vfs {
         Ok((fh, backing, keep_cache))
     }
 
-    /// Registers a backing file for the first passthrough open of an inode. The backing file
-    /// is opened for reading and writing when the real file allows it, so that a later
-    /// writable open of the same inode (which must share it) can still be served. A refusal
-    /// by the kernel turns passthrough off until unmount.
+    /// Registers `fd` as the backing file for the first passthrough open of an inode. The
+    /// kernel opens the file behind it again for each open, with the flags of that open, so
+    /// a file opened for reading also serves a later writable open of the same inode (which
+    /// must share it). A refusal by the kernel turns passthrough off until unmount.
     fn new_backing(
         &self,
         reply: &ReplyOpen,
         fd: &OwnedFd,
-        layers: &Layers,
-        origin: &Origin,
         stamp: Option<Stamp>,
-    ) -> Option<IoMode> {
+    ) -> Option<(Arc<BackingId>, RealFile)> {
         let file = stamp?.file();
-        let rw = layers.list.get(origin.layer).and_then(|layer| {
-            let rw = rustix::fs::openat(
-                &layer.dir,
-                &origin.rel,
-                OFlags::RDWR | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .ok()?;
-            // The same real file as the one just opened, or nothing.
-            let same = fstat(&rw).is_ok_and(|st| Stamp::of(&st).file() == file);
-            same.then_some(rw)
-        });
-        let writable = rw.is_some();
-        let result = match &rw {
-            Some(rw) => reply.open_backing(rw),
-            None => reply.open_backing(fd),
-        };
-        match result {
-            Ok(b) => Some(IoMode::Passthrough {
-                backing: Arc::new(b),
-                file,
-                writable,
-                open: 1,
-            }),
+        match reply.open_backing(fd) {
+            Ok(b) => Some((Arc::new(b), file)),
             Err(e) => {
                 if self.shared.passthrough.swap(false, Ordering::Relaxed) {
                     tracing::info!(error = %e, "kernel passthrough unavailable, using pread");
@@ -610,22 +697,6 @@ impl Vfs {
                     .store(true, Ordering::Relaxed);
                 None
             }
-        }
-    }
-
-    /// One open file of `ino` less (see `IoMode`).
-    fn closed(&self, ino: u64) {
-        let mut modes = self.shared.io_modes.lock();
-        let left = match modes.get_mut(&ino) {
-            Some(IoMode::Cached(open)) | Some(IoMode::Passthrough { open, .. }) => {
-                *open = open.saturating_sub(1);
-                *open
-            }
-            None => return,
-        };
-        if left == 0 {
-            // The last user of the backing id: dropping it closes it in the kernel.
-            modes.remove(&ino);
         }
     }
 
@@ -714,19 +785,62 @@ impl Vfs {
     }
 
     fn do_create(&self, parent: u64, name: &OsStr, mode: u32, flags: i32) -> Res<(FileAttr, u64)> {
-        let (ino, origin, layers, fd) = self.mutate(parent, |tree, pid| {
+        let mut deadline = None;
+        let NewFile {
+            ino,
+            origin,
+            layers,
+            fd,
+            own,
+            real,
+        } = loop {
+            match self.create_counted(parent, name, mode, flags)? {
+                Ok(created) => break created,
+                Err(PassthroughOpen(ino)) => {
+                    // Open files of the old one, or a release still on its way: wait for it
+                    // with the tree unlocked.
+                    let deadline = *deadline.get_or_insert_with(|| Instant::now() + LATE_RELEASE);
+                    if !self.shared.io_modes.wait_not_passthrough(ino, deadline) {
+                        return Err(Errno::ETXTBSY);
+                    }
+                }
+            }
+        };
+        self.shared.share(own, &real);
+        let attr = match self.attr_of(&layers, ino, Kind::File, &origin) {
+            Ok(attr) => attr,
+            Err(e) => {
+                self.shared.io_modes.closed(ino);
+                return Err(e);
+            }
+        };
+        let fh = self.shared.next_fh.fetch_add(1, Ordering::Relaxed);
+        self.shared.handles.lock().insert(fh, Arc::new(fd));
+        Ok((attr, fh))
+    }
+
+    /// Creates the file and counts it as open, or changes nothing if the inode number of
+    /// that name has passthrough files open.
+    fn create_counted(
+        &self,
+        parent: u64,
+        name: &OsStr,
+        mode: u32,
+        flags: i32,
+    ) -> Res<Result<NewFile, PassthroughOpen>> {
+        self.mutate(parent, |tree, pid| {
             let layers = self.shared.layers();
             // The new file is served by the daemon (cached I/O). Its inode number may still
             // have passthrough files open (an unlinked file of that name, kept open), and the
-            // kernel would refuse to mix the two.
+            // kernel would refuse to mix the two. Counted before the file is created, so that
+            // no open of that number (which does not hold the tree lock to the end) takes it
+            // into passthrough meanwhile.
             let key = fold_path(&tree.path_of(pid).join(name));
-            if let Some(ino) = self.shared.inodes.lock().ino_of(&key.0)
-                && matches!(
-                    self.shared.io_modes.lock().get(&ino),
-                    Some(IoMode::Passthrough { .. })
-                )
+            let known = self.shared.inodes.lock().ino_of(&key.0);
+            if let Some(ino) = known
+                && let Err(Conflict) = self.shared.io_modes.cached(ino)
             {
-                return Err(Errno::ETXTBSY);
+                return Ok(Err(PassthroughOpen(ino)));
             }
             let (id, fd) = ops::create_file(
                 tree,
@@ -736,60 +850,81 @@ impl Vfs {
                 Mode::from_raw_mode(mode & 0o7777),
                 open_oflags(flags),
             )
-            .map_err(errno)?;
-            let key = fold_path(&tree.path_of(id));
-            let ino = self.shared.inodes.lock().ino_for(&key);
-            Ok((ino, tree.node(id).origin.clone(), layers, fd))
-        })?;
-        {
-            let mut modes = self.shared.io_modes.lock();
-            match modes.get_mut(&ino) {
-                Some(IoMode::Cached(open)) | Some(IoMode::Passthrough { open, .. }) => *open += 1,
-                None => {
-                    modes.insert(ino, IoMode::Cached(1));
+            .map_err(|e| {
+                if let Some(ino) = known {
+                    self.shared.io_modes.closed(ino);
                 }
-            }
-        }
-        let attr = match self.attr_of(&layers, ino, Kind::File, &origin) {
-            Ok(attr) => attr,
-            Err(e) => {
-                self.closed(ino);
-                return Err(e);
-            }
-        };
-        let fh = self.shared.next_fh.fetch_add(1, Ordering::Relaxed);
-        self.shared.handles.lock().insert(fh, Arc::new(fd));
-        Ok((attr, fh))
+                errno(e)
+            })?;
+            let ino = match known {
+                Some(ino) => ino,
+                None => {
+                    // A number nobody knows yet: nothing can have it open.
+                    let ino = self.shared.inodes.lock().ino_for(&key);
+                    self.shared
+                        .io_modes
+                        .cached(ino)
+                        .map_err(|Conflict| Errno::ETXTBSY)?;
+                    ino
+                }
+            };
+            let origin = tree.node(id).origin.clone();
+            let real = RealChange::made(tree, &layers, id);
+            let own = self.shared.sync(tree, &real, true);
+            Ok(Ok(NewFile {
+                ino,
+                origin,
+                layers,
+                fd,
+                own,
+                real,
+            }))
+        })
     }
 
     fn do_mkdir(&self, parent: u64, name: &OsStr, mode: u32) -> Res<FileAttr> {
-        let (ino, origin, layers) = self.mutate(parent, |tree, pid| {
+        let ((ino, origin, layers), own, real) = self.mutate(parent, |tree, pid| {
             let layers = self.shared.layers();
             let id = ops::mkdir(tree, &layers, pid, name, Mode::from_raw_mode(mode & 0o7777))
                 .map_err(errno)?;
             let key = fold_path(&tree.path_of(id));
             let ino = self.shared.inodes.lock().ino_for(&key);
-            Ok((ino, tree.node(id).origin.clone(), layers))
+            let origin = tree.node(id).origin.clone();
+            let real = RealChange::made(tree, &layers, id);
+            let own = self.shared.sync(tree, &real, true);
+            Ok(((ino, origin, layers), own, real))
         })?;
+        self.shared.share(own, &real);
         self.attr_of(&layers, ino, Kind::Dir, &origin)
     }
 
     /// unlink (`dir == false`) or rmdir. Returns the entries the kernel may still cache.
     fn do_remove(&self, parent: u64, name: &OsStr, dir: bool) -> Res<Vec<(u64, OsString)>> {
-        self.mutate(parent, |tree, pid| {
-            let shown = tree.child(pid, name).map(|c| tree.node(c).name.clone());
+        let (stale, own, real) = self.mutate(parent, |tree, pid| {
+            let child = tree.child(pid, name);
+            let shown = child.map(|c| tree.node(c).name.clone());
             let layers = self.shared.layers();
+            let real = RealChange {
+                gone: child
+                    .map(|c| real_paths(tree, &layers, c))
+                    .unwrap_or_default(),
+                ..RealChange::default()
+            };
             if dir {
                 ops::rmdir(tree, &layers, pid, name)
             } else {
                 ops::unlink(tree, &layers, pid, name)
             }
             .map_err(errno)?;
-            Ok(shown
+            let own = self.shared.sync(tree, &real, true);
+            let stale = shown
                 .filter(|s| s != name)
                 .map(|s| vec![(parent, s)])
-                .unwrap_or_default())
-        })
+                .unwrap_or_default();
+            Ok((stale, own, real))
+        })?;
+        self.shared.share(own, &real);
+        Ok(stale)
     }
 
     fn do_rename(
@@ -800,19 +935,23 @@ impl Vfs {
         newname: &OsStr,
         flags: RenameFlags,
     ) -> Res<Vec<(u64, OsString)>> {
-        self.mutate(parent, |tree, pid| {
+        let (stale, own, real) = self.mutate(parent, |tree, pid| {
             let npkey = self.key_of(newparent)?;
             let npid = tree.lookup_folded(&npkey).ok_or(Errno::ENOENT)?;
             let src = tree.child(pid, name);
             let old_key = src.map(|s| fold_path(&tree.path_of(s)));
             let old_shown = src.map(|s| tree.node(s).name.clone());
-            let dest_shown = tree
-                .child(npid, newname)
-                .filter(|&d| Some(d) != src)
-                .map(|d| tree.node(d).name.clone());
+            let dest = tree.child(npid, newname).filter(|&d| Some(d) != src);
+            let dest_shown = dest.map(|d| tree.node(d).name.clone());
+            let layers = self.shared.layers();
+            let gone: Vec<PathBuf> = [src, dest]
+                .into_iter()
+                .flatten()
+                .flat_map(|n| real_paths(tree, &layers, n))
+                .collect();
             ops::rename(
                 tree,
-                &self.shared.layers(),
+                &layers,
                 pid,
                 name,
                 npid,
@@ -833,30 +972,23 @@ impl Vfs {
             if let Some(s) = dest_shown {
                 stale.push((newparent, s));
             }
-            Ok(stale)
-        })
+            let mut real = match src {
+                Some(src) => RealChange::made(tree, &layers, src),
+                None => RealChange::default(),
+            };
+            real.gone = gone;
+            let own = self.shared.sync(tree, &real, true);
+            Ok((stale, own, real))
+        })?;
+        self.shared.share(own, &real);
+        Ok(stale)
     }
 
     /// Tells the kernel to forget names whose spelling differs from the one it was asked to
-    /// remove. Sent from a short-lived thread: the notification needs the parent's inode
-    /// lock, which the kernel still holds while the request being answered is in flight.
+    /// remove.
     fn invalidate(&self, entries: Vec<(u64, OsString)>) {
-        if entries.is_empty() {
-            return;
-        }
-        let Some(notifier) = self.shared.notifier.get().cloned() else {
-            return;
-        };
-        let spawned = std::thread::Builder::new()
-            .name("mo2-vfs-inval".into())
-            .spawn(move || {
-                for (parent, name) in entries {
-                    let _ = notifier.inval_entry(INodeNo(parent), &name);
-                }
-            });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "cannot start the cache invalidation thread");
-        }
+        let stale = entries.into_iter().map(|(p, n)| (p, Some(n))).collect();
+        let _ = self.shared.invalidate(stale);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1080,7 +1212,7 @@ impl Filesystem for Vfs {
     ) {
         let fh: u64 = fh.into();
         self.shared.handles.lock().remove(&fh);
-        self.closed(ino.into());
+        self.shared.io_modes.closed(ino.into());
         reply.ok();
     }
 
@@ -1328,6 +1460,24 @@ impl Filesystem for Vfs {
             ),
             Err(e) => reply.error(e),
         }
+    }
+
+    // No ioctl is supported. Wine sends FS_IOC_GETFLAGS and VFAT_IOCTL_READDIR_BOTH on
+    // every file it opens: answer ENOTTY (what a filesystem without them returns, and what
+    // Wine expects) instead of the default ENOSYS with a warning per call.
+    #[allow(clippy::too_many_arguments)]
+    fn ioctl(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _flags: IoctlFlags,
+        _cmd: u32,
+        _in_data: &[u8],
+        _out_size: u32,
+        reply: ReplyIoctl,
+    ) {
+        reply.error(Errno::ENOTTY);
     }
 }
 
