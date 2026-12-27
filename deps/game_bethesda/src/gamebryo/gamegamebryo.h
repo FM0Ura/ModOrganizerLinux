@@ -150,12 +150,14 @@ protected:
   // empty when the game has no prefix (never run with Proton)
   QString protonUserFolder() const;
 
+#ifndef _WIN32
   // when the game had no Proton prefix as Mod Organizer started (detectGame()) and has
   // one now, moves My Games to it and prepares the profile for it, like when a profile
   // is opened; the files of the XDG folders stay there. Runs before a program runs,
   // which is when it is safe: no refresh reads the folders, and the virtual file system
   // gets its mappings afterwards. Returns whether it moved
   virtual bool moveToNewPrefix();
+#endif
 
   // initializes the configuration of the profile again when it has profile-specific
   // INIs, which restores the profile INIs that earlier versions created empty (they
