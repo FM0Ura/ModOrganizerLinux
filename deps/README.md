@@ -165,7 +165,12 @@ shows the same commit in the `git-subtree-split:` line of the latest squash comm
   --tests` runs `tests/basic-games` against the installed package.
   `games/game_stellarblade.py` (Stellar Blade, Phase 6a) is a file of ours, not from
   upstream: a `git subtree pull` neither brings nor touches it, and it has no `sys.platform`
-  branch.
+  branch. `games/game_witcher3.py` (The Witcher 3) is patched on every platform, without a
+  branch: the data directory is the game folder (`%GAME_PATH%`, upstream `Mods`) and the
+  new `Witcher3ModDataChecker` accepts archives with `mods/`, `dlc/` and `bin/` at the top
+  (the Remastered layout) and fixes loose `mod*`/`dlc*` folders, a menu `.xml` at the top,
+  a wrapper folder and junk files; a `git subtree pull` that touches this module will
+  conflict and must keep it (`tests/basic-games/test_witcher3.py`).
 - **`bsapacker`** (the BSA Packer tool, Phase 4e) carries Linux patches that are not
   upstream, all inside `deps/bsapacker` (spec of Phase 4e, section 3; the subtree itself is
   byte-identical to upstream `de1d783`). On Windows it keeps using `libbsarch`; on Linux:

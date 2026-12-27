@@ -10,6 +10,7 @@
 | Cyberpunk 2077 (Steam + Proton) | Working: mods through the virtual file system, checked manually on Bazzite. CET and RED4ext need `WINEDLLOVERRIDES` (see [Proxy DLLs](#proxy-dlls-wine-dll-overrides)). |
 | NieR:Automata (Steam + Proton) | Working: mods through the virtual file system, checked manually on Bazzite. Every mod goes through the manual installer (the plugin, as upstream, does not recognize mod layouts). |
 | Stellar Blade (Steam + Proton) | Implemented, manual test pending: a `basic_games` plugin of our own that sorts `.pak` and UE4SS mods on install and generates the UE4SS `mods.txt`. UE4SS needs `WINEDLLOVERRIDES` (see [Stellar Blade](#stellar-blade)). |
+| The Witcher 3: Wild Hunt — Remastered (Steam + Proton) | Works: mods through the virtual file system, checked by hand on Bazzite with 4 Remastered mods (`mods/` only, `mods/` + `dlc/` + `bin/config`, FOMOD and a script). The data folder is the game root and the installer recognizes the Remastered layout (see [The Witcher 3](#the-witcher-3)). `mods.settings` is not managed. |
 
 Every other game is only detected (the Bethesda plugins and the about 75 games of
 `basic_games`) and has **not** been validated yet. Baldur's Gate 3 has been tried and has
@@ -103,6 +104,41 @@ are listed but are not per profile. The profile's `.ini` files (`Engine.ini`, `G
 only when the profile uses **Use profile-specific Game INI Files** (in **Configure
 Profiles**). UE4SS uses a proxy DLL (`dwmapi.dll`) and needs the override above; the plugin
 cannot set it.
+
+### The Witcher 3
+
+The `basic_games` plugin with a change of ours (Steam app IDs 292030 and 499450). The data
+folder is the **game root**, not upstream's `Mods`, because Remastered (patch 5.0x) mods
+are meant to be extracted in the game root, with `mods/`, `dlc/` and `bin/` at the top. The
+installer takes that layout as it is and fixes the older ones:
+
+- loose `mod*` folders go to `mods/`, loose `dlc*` folders to `dlc/`;
+- a loose menu `.xml` goes to `bin/config/r4game/user_config_matrix/pc`;
+- a folder that wraps everything is unwrapped, and readmes and images are dropped.
+
+An archive with nothing recognizable, or with an `.exe`, opens the manual installer. A
+Remastered install ships only the DX12 executable (`bin/x64_dx12/witcher3.exe`), which the
+plugin uses when there is no `bin/x64`. The plugin does **not** write `mods.settings` (mod
+priority and activation in 5.02): the order is the game's own. On the Remastered, use only
+mods with the Nexus "Remastered Compatible" tag.
+
+#### Script Merger
+
+[Script Merger - Remastered](https://www.nexusmods.com/witcher3/mods/13076) (checked with
+3.2.1) runs through Mod Organizer and merges the scripts of the active mods. It needs the
+.NET 8 Desktop Runtime in the game's prefix: `protontricks 292030 dotnetdesktop8`. To keep
+the merge in a mod instead of Overwrite, choose that mod in the executable's settings.
+
+When it opens with `System.ArgumentException: Parameter is not valid` in
+`StyledTreeView.RefreshItemMetrics`, the prefix has no font called **Segoe UI**. Proton
+answers with Times New Roman, so Script Merger creates the font again and disposes of the
+one still in use. Put a font with the family name `Segoe UI` in the prefix's
+`drive_c/windows/Fonts`, then open Script Merger again:
+
+- `segoeui.ttf` from a Windows you have a license for; or
+- [Selawik](https://github.com/microsoft/Selawik), Microsoft's free font with the same
+  metrics, with the family renamed to `Segoe UI` in a font editor or with fontTools.
+  Under its own name it does not help.
 
 ## Creating BSA/BA2 archives
 

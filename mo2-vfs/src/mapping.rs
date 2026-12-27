@@ -38,6 +38,7 @@ pub struct RootSpec {
 pub enum MappingError {
     Relative(PathBuf),
     ParentDir(PathBuf),
+    FileSystemRoot(PathBuf),
 }
 
 impl fmt::Display for MappingError {
@@ -45,6 +46,9 @@ impl fmt::Display for MappingError {
         match self {
             MappingError::Relative(p) => write!(f, "path is not absolute: {}", p.display()),
             MappingError::ParentDir(p) => write!(f, "path contains '..': {}", p.display()),
+            MappingError::FileSystemRoot(p) => {
+                write!(f, "destination is the file system root: {}", p.display())
+            }
         }
     }
 }
@@ -106,6 +110,11 @@ pub fn plan_roots(mappings: &[Mapping]) -> Result<Vec<RootSpec>, MappingError> {
         validate(&m.destination)?;
     }
     let dests: Vec<PathBuf> = mappings.iter().map(canonical_destination).collect();
+    if let Some(i) = dests.iter().position(|d| d.parent().is_none()) {
+        return Err(MappingError::FileSystemRoot(
+            mappings[i].destination.clone(),
+        ));
+    }
 
     // Candidates: directory destinations, plus the parent of every file mapping
     // that is not under a directory destination.
@@ -177,6 +186,13 @@ mod tests {
             destination: dst.into(),
             is_directory: dir,
             create_target: create,
+        }
+    }
+
+    #[test]
+    fn rejects_the_file_system_root_as_destination() {
+        for dir in [false, true] {
+            assert!(plan_roots(&[m("/mods/A", "/", dir, false)]).is_err());
         }
     }
 
