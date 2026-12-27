@@ -1,7 +1,7 @@
 //! Layers: directory fds of the real directories that feed a mount root, and skip rules.
 
 use crate::mapping::RootSpec;
-use crate::name::{Key, fold};
+use crate::name::{Key, fold, fold_path};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -14,6 +14,10 @@ use std::sync::Arc;
 /// Index into `Layers::list`; 0 is the original layer (the content under the mountpoint).
 pub type LayerId = usize;
 
+/// What a layer is across updates: its `source` and its (folded) target. A source mapped to
+/// two destinations is two places.
+pub type Place = (PathBuf, Key);
+
 pub struct Layer {
     pub id: LayerId,
     /// `O_RDONLY | O_DIRECTORY | O_CLOEXEC`. For file mappings this is the parent directory.
@@ -25,7 +29,6 @@ pub struct Layer {
     /// Creations land here. Set on the original layer of a root with only file mappings.
     pub create: bool,
     pub original: bool,
-    /// For logging only.
     pub source: PathBuf,
 }
 
@@ -36,13 +39,17 @@ impl Layer {
     pub fn protected(&self) -> bool {
         self.original && !self.create
     }
+
+    pub fn place(&self) -> Place {
+        (self.source.clone(), fold_path(&self.target))
+    }
 }
 
 pub struct Layers {
     /// `list[0]` is the original layer; mapping layers follow in increasing priority.
     pub list: Vec<Layer>,
-    /// The `source` of every layer, shared by the names hidden while these are mounted.
-    pub sources: Arc<BTreeSet<PathBuf>>,
+    /// The place of every layer, shared by the names hidden while these are mounted.
+    pub places: Arc<BTreeSet<Place>>,
     /// True when the mountpoint did not exist and was created.
     pub created_mountpoint: bool,
 }
@@ -131,10 +138,10 @@ pub fn layers_over(
             source: spec.source.clone(),
         });
     }
-    let sources = Arc::new(list.iter().map(|l| l.source.clone()).collect());
+    let places = Arc::new(list.iter().map(Layer::place).collect());
     Ok(Layers {
         list,
-        sources,
+        places,
         created_mountpoint,
     })
 }

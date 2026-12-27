@@ -1,6 +1,6 @@
 //! Merged virtual tree built from the layers.
 
-use crate::layer::{Layer, LayerId, Layers, Skip};
+use crate::layer::{Layer, LayerId, Layers, Place, Skip};
 use crate::name::{Key, fold, fold_into, fold_path};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawDir, Stat, openat, statat};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -49,10 +49,10 @@ pub const TMP_PREFIX: &str = ".mo2-vfs-tmp-";
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Whiteouts {
     /// Hide, at this (folded) virtual path, the layers that were mounted when it was hidden
-    /// (their `source`): a mod that a later update brings is shown.
-    pub paths: BTreeMap<Key, Arc<BTreeSet<PathBuf>>>,
-    /// Hide one layer's entry at a path: (`source` of the layer, folded virtual path).
-    pub origins: BTreeSet<(PathBuf, Key)>,
+    /// (their `place`): a mod that a later update brings is shown.
+    pub paths: BTreeMap<Key, Arc<BTreeSet<Place>>>,
+    /// Hide one layer's entry at a path: (`place` of the layer, folded virtual path).
+    pub origins: BTreeSet<(Place, Key)>,
 }
 
 impl Whiteouts {
@@ -60,9 +60,9 @@ impl Whiteouts {
     /// between two updates, so it is only tested when it changes.
     fn select_paths(
         &self,
-        matches: impl Fn(&BTreeSet<PathBuf>) -> bool,
+        matches: impl Fn(&BTreeSet<Place>) -> bool,
     ) -> impl Iterator<Item = &Key> {
-        let mut last: Option<(&Arc<BTreeSet<PathBuf>>, bool)> = None;
+        let mut last: Option<(&Arc<BTreeSet<Place>>, bool)> = None;
         self.paths.iter().filter_map(move |(key, sources)| {
             let ok = match last {
                 Some((s, ok)) if Arc::ptr_eq(s, sources) => ok,
@@ -112,7 +112,7 @@ impl Tree {
         let workers = workers.clamp(1, list.len().max(1));
         if workers == 1 {
             for layer in list {
-                b.add_layer(layer, scan_layer(layer, &layers.sources, skip, whiteouts));
+                b.add_layer(layer, scan_layer(layer, &layers.places, skip, whiteouts));
             }
         } else {
             let next = AtomicUsize::new(0);
@@ -132,7 +132,7 @@ impl Tree {
                             };
                             let Some(layer) = list.get(i) else { break };
                             if tx
-                                .send((i, scan_layer(layer, &layers.sources, skip, whiteouts)))
+                                .send((i, scan_layer(layer, &layers.places, skip, whiteouts)))
                                 .is_err()
                             {
                                 break;
@@ -157,7 +157,7 @@ impl Tree {
             nodes: b.finish(workers),
             whiteouts: whiteouts.clone(),
         };
-        for key in whiteouts.select_paths(|hidden| layers.sources.is_subset(hidden)) {
+        for key in whiteouts.select_paths(|hidden| layers.places.is_subset(hidden)) {
             if let Some(id) = tree.lookup_key(key) {
                 tree.remove(id);
             }
@@ -178,19 +178,19 @@ impl Tree {
             return;
         }
         let sources = match self.whiteouts.paths.get(&key) {
-            Some(old) if !old.is_subset(&layers.sources) => {
-                Arc::new(old.union(&layers.sources).cloned().collect())
+            Some(old) if !old.is_subset(&layers.places) => {
+                Arc::new(old.union(&layers.places).cloned().collect())
             }
-            _ => layers.sources.clone(),
+            _ => layers.places.clone(),
         };
         self.whiteouts.paths.insert(key, sources);
     }
 
-    /// Hides the entry of the layer whose `source` is given at `vpath` on rebuilds.
-    pub fn whiteout_origin(&mut self, source: &Path, vpath: &Path) {
+    /// Hides the entry of `layer` at `vpath` on rebuilds.
+    pub fn whiteout_origin(&mut self, layer: &Layer, vpath: &Path) {
         self.whiteouts
             .origins
-            .insert((source.to_path_buf(), fold_path(vpath)));
+            .insert((layer.place(), fold_path(vpath)));
     }
 
     /// Node at a folded path key (components joined by `/`).
@@ -423,23 +423,24 @@ fn target_components(layer: &Layer) -> Vec<&OsStr> {
 /// parallel; the merge (`Builder::add_layer`) then happens in priority order.
 fn scan_layer(
     layer: &Layer,
-    mounted: &BTreeSet<PathBuf>,
+    mounted: &BTreeSet<Place>,
     skip: &Skip,
     whiteouts: &Whiteouts,
 ) -> Scan {
+    let place = layer.place();
     // Folded virtual paths hidden for this layer.
     let hidden: HashSet<&[u8]> = whiteouts
         .origins
         .iter()
-        .filter(|(source, _)| *source == layer.source)
+        .filter(|(hidden, _)| *hidden == place)
         .map(|(_, key)| key.0.as_slice())
         .chain(
             whiteouts
-                .select_paths(|hidden| hidden.contains(&layer.source) && !mounted.is_subset(hidden))
+                .select_paths(|hidden| hidden.contains(&place) && !mounted.is_subset(hidden))
                 .map(|key| key.0.as_slice()),
         )
         .collect();
-    let target = fold_path(&layer.target);
+    let target = place.1.clone();
     if let Some(file) = &layer.file {
         if target.0.is_empty() || hidden.contains(target.0.as_slice()) {
             return Scan::File(None);
@@ -1350,7 +1351,7 @@ mod tests {
                 add_layer(&mut tree, layer, skip);
             }
             for (key, sources) in &whiteouts.paths {
-                if layers.sources.is_subset(sources)
+                if layers.places.is_subset(sources)
                     && let Some(id) = tree.lookup_key(key)
                 {
                     tree.remove(id);
@@ -1471,13 +1472,11 @@ mod tests {
 
         fn origin_hidden(t: &Tree, layer: &Layer, vpath: &Path) -> bool {
             let key = fold_path(vpath);
-            t.whiteouts
-                .origins
-                .contains(&(layer.source.clone(), key.clone()))
+            t.whiteouts.origins.contains(&(layer.place(), key.clone()))
                 || t.whiteouts
                     .paths
                     .get(&key)
-                    .is_some_and(|s| s.contains(&layer.source))
+                    .is_some_and(|s| s.contains(&layer.place()))
         }
 
         fn scan(
@@ -1590,18 +1589,16 @@ mod tests {
     }
 
     fn whiteouts(
-        hidden: &Arc<BTreeSet<PathBuf>>,
+        hidden: &Arc<BTreeSet<Place>>,
         paths: &[&str],
-        origins: &[(PathBuf, &str)],
+        origins: &[(PathBuf, &str, &str)],
     ) -> Whiteouts {
+        let k = |p: &str| fold_path(Path::new(p));
         Whiteouts {
-            paths: paths
-                .iter()
-                .map(|p| (fold_path(Path::new(p)), hidden.clone()))
-                .collect(),
+            paths: paths.iter().map(|p| (k(p), hidden.clone())).collect(),
             origins: origins
                 .iter()
-                .map(|(s, p)| (s.clone(), fold_path(Path::new(p))))
+                .map(|(s, target, p)| ((s.clone(), k(target)), k(p)))
                 .collect(),
         }
     }
@@ -1677,31 +1674,31 @@ mod tests {
         assert_equivalent(&layers, &Skip::default(), &none);
         assert_equivalent(&layers, &skip, &none);
         let mut w = whiteouts(
-            &layers.sources,
+            &layers.places,
             &["textures/rock.dds", "bar", "new/deep/sub", "nothing/here"],
             &[
-                (t.join("C"), "textures/rock.dds"),
-                (t.join("C"), "hidden"),
-                (t.join("B"), "foo"),
-                (t.join("orig"), "skyrim.esm"),
-                (t.join("D"), "new/deep/a.dds"),
-                (t.join("extra/custom.ini"), "skyrim.ini"),
-                (t.join("unrelated"), "textures"),
+                (t.join("C"), "", "textures/rock.dds"),
+                (t.join("C"), "", "hidden"),
+                (t.join("B"), "", "foo"),
+                (t.join("orig"), "", "skyrim.esm"),
+                (t.join("D"), "new/deep", "new/deep/a.dds"),
+                (t.join("extra/custom.ini"), "Skyrim.ini", "skyrim.ini"),
+                (t.join("unrelated"), "", "textures"),
             ],
         );
         assert_equivalent(&layers, &skip, &w);
         // paths hidden before B and C were mounted, next to others
         let before = layers
-            .sources
+            .places
             .iter()
-            .filter(|s| !s.ends_with("B") && !s.ends_with("C"));
+            .filter(|(s, _)| !s.ends_with("B") && !s.ends_with("C"));
         let before = Arc::new(before.cloned().collect());
         for p in ["textures/rock.dds", "bar", "foo"] {
             w.paths.insert(fold_path(Path::new(p)), Arc::clone(&before));
         }
         assert_equivalent(&layers, &skip, &w);
         // an origin whiteout alone
-        let w = whiteouts(&layers.sources, &[], &[(t.join("A"), "foo/x")]);
+        let w = whiteouts(&layers.places, &[], &[(t.join("A"), "", "foo/x")]);
         assert_equivalent(&layers, &skip, &w);
         std::fs::set_permissions(&locked, mode(0o755)).unwrap();
     }
@@ -1760,17 +1757,17 @@ mod tests {
         assert_equivalent(&layers, &Skip::default(), &Whiteouts::default());
         assert_equivalent(&layers, &skip, &Whiteouts::default());
         let mut w = whiteouts(
-            &layers.sources,
+            &layers.places,
             &["tex/a", "mesh"],
             &[
-                (tmp.path().join("L03"), "tex"),
-                (tmp.path().join("L17"), "b.dds"),
-                (tmp.path().join("L39"), "mesh/a/tex"),
+                (tmp.path().join("L03"), "", "tex"),
+                (tmp.path().join("L17"), "", "b.dds"),
+                (tmp.path().join("L39"), "", "mesh/a/tex"),
             ],
         );
         assert_equivalent(&layers, &skip, &w);
         // hidden while only some of the layers were mounted
-        let some = Arc::new(layers.sources.iter().step_by(3).cloned().collect());
+        let some = Arc::new(layers.places.iter().step_by(3).cloned().collect());
         for p in ["tex/a", "mesh", "tex/tex", "b.dds"] {
             w.paths.insert(fold_path(Path::new(p)), Arc::clone(&some));
         }

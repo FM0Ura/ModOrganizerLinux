@@ -585,7 +585,7 @@ fn record_replaced(tree: &mut Tree, layers: &Layers, id: NodeId, vpath: &Path, k
         if l != keep
             && let Some(layer) = layers.list.get(l)
         {
-            tree.whiteout_origin(&layer.source, vpath);
+            tree.whiteout_origin(layer, vpath);
         }
     }
     for (c, p) in children {
@@ -1556,6 +1556,49 @@ mod tests {
         assert!(v.lookup(Path::new("textures/rock.dds")).is_none());
         let v = build(&without_c, t.whiteouts());
         assert!(v.lookup(Path::new("textures/rock.dds")).is_none());
+    }
+
+    /// One source mapped to two destinations: what is hidden at one says nothing about the
+    /// other.
+    #[test]
+    fn whiteouts_tell_the_destinations_of_a_source_apart() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join("orig")).unwrap();
+        for f in ["S/f.txt", "S/sub/x.txt", "S/x.txt", "N/f.txt", "A/t.txt"] {
+            write(tmp.path(), f, f);
+        }
+        let layers = |tmp: &TempDir, maps: &[(&str, &str)]| {
+            open_layers(&RootSpec {
+                mountpoint: tmp.path().join("orig"),
+                layers: maps
+                    .iter()
+                    .map(|(d, t)| spec(tmp.path().join(d), t, true, false))
+                    .collect(),
+            })
+            .unwrap()
+        };
+
+        // b/f.txt is hidden while S is only mounted in a/
+        let mut fx = assemble(tmp, vec![]);
+        fx.layers = layers(&fx.tmp, &[("S", "a"), ("N", "b")]);
+        fx.tree = Tree::build(&fx.layers, &Skip::default());
+        fx.unlink("b", "f.txt").unwrap();
+        fx.layers = layers(&fx.tmp, &[("S", "a"), ("N", "b"), ("S", "b")]);
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("b/f.txt"), "S arrived in b/ later");
+        assert_eq!(fx.layer_of("b/f.txt"), 3);
+        assert!(!fx.gone("a/f.txt"));
+
+        // sub/x.txt is S/x.txt over S/sub/x.txt; only the first is replaced
+        fx.layers = layers(&fx.tmp, &[("S", ""), ("A", ""), ("S", "sub")]);
+        fx.tree = Tree::build(&fx.layers, &Skip::default());
+        fx.rename("", "t.txt", "sub", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("sub/x.txt"), 2);
+        fx.layers = layers(&fx.tmp, &[("S", ""), ("S", "sub")]);
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("sub/x.txt"), "without A, the one below it");
+        assert_eq!(fx.layer_of("sub/x.txt"), 1);
     }
 
     #[test]
