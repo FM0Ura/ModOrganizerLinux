@@ -50,7 +50,8 @@ bool GameStarfield::init(IOrganizer* moInfo)
       std::make_shared<StarfieldModDataContent>(m_Organizer->gameFeatures()));
   registerFeature(std::make_shared<GamebryoSaveGameInfo>(this));
   registerFeature(std::make_shared<StarfieldGamePlugins>(moInfo));
-  registerFeature(std::make_shared<StarfieldUnmanagedMods>(this, localAppFolder()));
+  m_UnmanagedMods = std::make_shared<StarfieldUnmanagedMods>(this, localAppFolder());
+  registerFeature(m_UnmanagedMods);
   registerFeature(std::make_shared<StarfieldBSAInvalidation>(dataArchives.get(), this));
 
   return true;
@@ -66,6 +67,18 @@ void GameStarfield::detectGame()
   m_GamePath    = identifyGamePath();
   m_MyGamesPath = determineMyGamesPath("Starfield");
 }
+
+#ifndef _WIN32
+bool GameStarfield::moveToNewPrefix()
+{
+  if (!GameGamebryo::moveToNewPrefix()) {
+    return false;
+  }
+
+  m_UnmanagedMods->setAppDataFolder(localAppFolder());
+  return true;
+}
+#endif
 
 QString GameStarfield::identifyGamePath() const
 {

@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const FSTYPE: &str = "fuse.mo2-vfs";
-/// The filesystem name (mount source) set at mount time.
+/// The filesystem name (mount source) set at mount time; followed by the identity of the
+/// process that mounted, except as root (see `mount_source`).
 pub const FSNAME: &str = "mo2-vfs";
 
 /// One state file per process (`state-<pid>.json`), hence one `Session` per process.
@@ -17,6 +19,13 @@ pub const FSNAME: &str = "mo2-vfs";
 pub struct StateFile {
     pub pid: u32,
     pub roots: Vec<PathBuf>,
+    /// `mount_source` of the process that mounted the roots. Files of older versions lack
+    /// it: any mo2-vfs mount on their roots counts as theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// `start_time` of the process, which tells it from a later one with the same pid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<u64>,
 }
 
 fn fallback_dir() -> PathBuf {
@@ -70,6 +79,9 @@ pub fn ensure_state_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// Why a mount that is `Owned::Covered` stays.
+pub(crate) const COVERED: &str = "another file system is mounted over it";
+
 fn file_for(dir: &Path, pid: u32) -> PathBuf {
     dir.join(format!("state-{pid}.json"))
 }
@@ -88,6 +100,8 @@ impl StateFile {
         let body = serde_json::to_vec(&StateFile {
             pid,
             roots: roots.to_vec(),
+            source: Some(mount_source().to_string()),
+            start_time: start_time(std::process::id()),
         })
         .map_err(io::Error::other)?;
         // Write then rename so a reader never sees half a file.
@@ -128,40 +142,141 @@ fn unescape(field: &str) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
-/// Mount points of the `fuse.mo2-vfs` entries in a `mountinfo` text.
-pub fn parse_mountinfo(text: &str) -> Vec<PathBuf> {
+/// One line of `mountinfo`.
+struct MountEntry<'a> {
+    id: &'a str,
+    parent: &'a str,
+    point: PathBuf,
+    source: &'a str,
+    /// A mo2-vfs mount, of any process.
+    vfs: bool,
+}
+
+fn parse_entries(text: &str) -> Vec<MountEntry<'_>> {
     text.lines()
         .filter_map(|line| {
             let (pre, post) = line.split_once(" - ")?;
             let mut post = post.split_whitespace();
-            let (fstype, source) = (post.next()?, post.next());
-            // Unprivileged mounts go through fusermount3 and show the subtype
-            // ("fuse.mo2-vfs"); as root fuser calls mount(2) itself, which shows plain
-            // "fuse" with the filesystem name as the source.
-            (fstype == FSTYPE || (fstype == "fuse" && source == Some(FSNAME))).then_some(())?;
-            pre.split_whitespace().nth(4).map(unescape)
+            let (fstype, source) = (post.next()?, post.next().unwrap_or_default());
+            let mut pre = pre.split_whitespace();
+            Some(MountEntry {
+                id: pre.next()?,
+                parent: pre.next()?,
+                point: pre.nth(2).map(unescape)?,
+                source,
+                // Unprivileged mounts go through fusermount3 and show the subtype
+                // ("fuse.mo2-vfs"); as root fuser calls mount(2) itself, which shows plain
+                // "fuse" with the filesystem name as the source.
+                vfs: fstype == FSTYPE || (fstype == "fuse" && source == FSNAME),
+            })
         })
         .collect()
 }
 
+/// Mount points of the `fuse.mo2-vfs` entries in a `mountinfo` text.
+pub fn parse_mountinfo(text: &str) -> Vec<PathBuf> {
+    parse_entries(text)
+        .into_iter()
+        .filter(|m| m.vfs)
+        .map(|m| m.point)
+        .collect()
+}
+
+/// `/proc/self/mountinfo`, empty when it cannot be read.
+fn read_mountinfo() -> String {
+    fs::read_to_string("/proc/self/mountinfo").unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "cannot read /proc/self/mountinfo");
+        String::new()
+    })
+}
+
 /// Mount points of every `fuse.mo2-vfs` mount of this mount namespace.
 pub fn mounted_mo2_vfs() -> Vec<PathBuf> {
-    match fs::read_to_string("/proc/self/mountinfo") {
-        Ok(t) => parse_mountinfo(&t),
-        Err(e) => {
-            tracing::warn!(error = %e, "cannot read /proc/self/mountinfo");
-            Vec::new()
+    parse_mountinfo(&read_mountinfo())
+}
+
+/// The mount source of the mounts of this process: "mo2-vfs-<pid>-<start time>". It tells
+/// them from the mounts of other helpers on the same path, by reading `mountinfo` alone: a
+/// stat would hang on the mount of a stopped helper, and device numbers and mount ids are
+/// handed out again as soon as a mount is gone. As root it is plain "mo2-vfs", since there
+/// the source is what tells a mo2-vfs mount from the other FUSE ones; every mo2-vfs mount
+/// then counts as this process's.
+pub fn mount_source() -> &'static str {
+    static SOURCE: OnceLock<String> = OnceLock::new();
+    SOURCE.get_or_init(|| {
+        if rustix::process::geteuid().is_root() {
+            return FSNAME.to_string();
         }
+        let pid = std::process::id();
+        format!("{FSNAME}-{pid}-{}", start_time(pid).unwrap_or(0))
+    })
+}
+
+/// Where the mo2-vfs mount of a given owner is on a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owned {
+    /// Not mounted; the path may hold the mount of somebody else.
+    No,
+    /// Mounted, and what an unmount of the path takes down.
+    Yes,
+    /// Mounted, but under the mount of somebody else, which an unmount would take down.
+    Covered,
+}
+
+fn owned_in(text: &str, path: &Path, source: Option<&str>) -> Owned {
+    let here: Vec<MountEntry> = parse_entries(text)
+        .into_iter()
+        .filter(|m| m.point == path)
+        .collect();
+    let ours = |m: &MountEntry| m.vfs && source.is_none_or(|s| s == m.source);
+    if !here.iter().any(ours) {
+        Owned::No
+    } else if source.is_none()
+        // a mount made over another one on the same path has it as its parent
+        || here
+            .iter()
+            .filter(|m| !here.iter().any(|o| o.parent == m.id))
+            .all(ours)
+    {
+        Owned::Yes
+    } else {
+        Owned::Covered
     }
 }
 
-fn pid_alive(pid: u32) -> bool {
+/// The mount with this `mount_source` on `path`; without a source, any mo2-vfs mount.
+pub fn owned_mount(path: &Path, source: Option<&str>) -> Owned {
+    owned_in(&read_mountinfo(), path, source)
+}
+
+/// Whether anything is mounted on `path`, without touching it.
+pub(crate) fn is_mountpoint(path: &Path) -> bool {
+    parse_entries(&read_mountinfo())
+        .iter()
+        .any(|m| m.point == path)
+}
+
+/// When the process started, in clock ticks since boot (field 22 of `/proc/<pid>/stat`).
+fn start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    // the name (field 2) may hold spaces and parentheses
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Whether the process that wrote a state file is alive. A process with its pid that
+/// started at another time is a different one; without both times, the pid decides.
+fn pid_alive(pid: u32, started: Option<u64>) -> bool {
     let Some(p) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
         return false;
     };
     match test_kill_process(p) {
-        Ok(()) => true,
-        Err(e) => e != rustix::io::Errno::SRCH,
+        Err(rustix::io::Errno::SRCH) => false,
+        _ => match (started, start_time(pid)) {
+            (Some(then), Some(now)) => then == now,
+            _ => true,
+        },
     }
 }
 
@@ -175,9 +290,10 @@ pub fn cleanup_stale() -> Vec<(PathBuf, Result<(), String>)> {
     }
 }
 
-/// Unmounts the roots left by dead processes (state files whose pid no longer exists). Only
-/// roots that are `fuse.mo2-vfs` mounts right now are touched. A state file is removed once
-/// every one of its roots was handled.
+/// Unmounts the roots left by dead processes (state files whose process no longer exists).
+/// Only mounts of that process are touched: a mount made since then on the same path, by
+/// another helper, is in use. A state file is removed once every one of its roots was
+/// handled.
 pub fn cleanup_stale_in(dir: &Path) -> Vec<(PathBuf, Result<(), String>)> {
     let mut results = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -197,16 +313,15 @@ pub fn cleanup_stale_in(dir: &Path) -> Vec<(PathBuf, Result<(), String>)> {
             tracing::warn!(file = %path.display(), "unreadable state file, leaving it");
             continue;
         };
-        if pid_alive(state.pid) {
+        if pid_alive(state.pid, state.start_time) {
             continue;
         }
-        let mounted = mounted_mo2_vfs();
         let mut all_ok = true;
         for root in state.roots {
-            let r = if mounted.contains(&root) {
-                unmount_path(&root)
-            } else {
-                Ok(())
+            let r = match owned_mount(&root, state.source.as_deref()) {
+                Owned::Yes => unmount_path(&root),
+                Owned::No => Ok(()),
+                Owned::Covered => Err(COVERED.to_string()),
             };
             all_ok &= r.is_ok();
             results.push((root, r));
@@ -248,6 +363,37 @@ mod tests {
     }
 
     #[test]
+    fn owned_mounts() {
+        let own = "mo2-vfs-10-500";
+        let vfs = |id: u32, parent: u32, point: &str, source: &str| {
+            format!("{id} {parent} 0:41 / {point} rw - fuse.mo2-vfs {source} rw\n")
+        };
+        let of = |text: &str, source| owned_in(text, Path::new("/g/Data"), source);
+        let ours = vfs(40, 35, "/g/Data", own);
+        // same device number and mount id: only the source differs
+        let other = vfs(40, 35, "/g/Data", "mo2-vfs-10-900");
+        assert_eq!(of(&ours, Some(own)), Owned::Yes);
+        assert_eq!(of(&other, Some(own)), Owned::No);
+        assert_eq!(of(&vfs(40, 35, "/g/Saves", own), Some(own)), Owned::No);
+        assert_eq!(of("", Some(own)), Owned::No);
+        // stacked, whatever the order of the lines
+        let over = vfs(50, 40, "/g/Data", "mo2-vfs");
+        let under = vfs(35, 30, "/g/Data", "mo2-vfs");
+        for text in [format!("{ours}{over}"), format!("{over}{ours}")] {
+            assert_eq!(of(&text, Some(own)), Owned::Covered);
+        }
+        for text in [format!("{ours}{under}"), format!("{under}{ours}")] {
+            assert_eq!(of(&text, Some(own)), Owned::Yes);
+        }
+        let tmpfs = "50 40 0:42 / /g/Data rw - tmpfs tmpfs rw\n";
+        assert_eq!(of(&format!("{ours}{tmpfs}"), Some(own)), Owned::Covered);
+        // a state file of an older version: any mo2-vfs mount, as before
+        assert_eq!(of(&other, None), Owned::Yes);
+        assert_eq!(of(&format!("{ours}{tmpfs}"), None), Owned::Yes);
+        assert_eq!(of(tmpfs, None), Owned::No);
+    }
+
+    #[test]
     fn state_file_roundtrip() {
         let d = tempfile::tempdir().unwrap();
         StateFile::write_in(d.path(), 7, &[PathBuf::from("/a")]).unwrap();
@@ -279,7 +425,15 @@ mod tests {
 
     #[test]
     fn own_pid_is_alive_and_absurd_pid_is_not() {
-        assert!(pid_alive(std::process::id()));
-        assert!(!pid_alive(u32::MAX));
+        assert!(pid_alive(std::process::id(), None));
+        assert!(!pid_alive(u32::MAX, None));
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_same_process() {
+        let pid = std::process::id();
+        let started = start_time(pid).unwrap();
+        assert!(pid_alive(pid, Some(started)));
+        assert!(!pid_alive(pid, Some(started + 1)));
     }
 }

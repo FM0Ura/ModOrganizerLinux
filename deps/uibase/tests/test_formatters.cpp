@@ -46,3 +46,9 @@ TEST(FormatterTest, RandomAccessContainer)
             "QVariant(type=int, value=45)]",
             std::format("{}", QVariantList{"MO2", true, 45}));
 }
+
+// typeName() is null for an invalid QVariant
+TEST(FormatterTest, InvalidQVariant)
+{
+  ASSERT_EQ("QVariant(type=invalid, value=)", std::format("{}", QVariant()));
+}

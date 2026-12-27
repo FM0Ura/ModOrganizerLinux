@@ -7,6 +7,8 @@
 #include <QObject>
 #include <QtGlobal>
 
+class StarfieldUnmanagedMods;
+
 class GameStarfield : public GameGamebryo, public MOBase::IPluginDiagnose
 {
   Q_OBJECT
@@ -68,6 +70,9 @@ protected:
   std::shared_ptr<const GamebryoSaveGame> makeSaveGame(QString filePath) const override;
   QString savegameExtension() const override;
   QString savegameSEExtension() const override;
+#ifndef _WIN32
+  bool moveToNewPrefix() override;
+#endif
 
 private:
   QStringList CCCPlugins() const;
@@ -83,6 +88,7 @@ private:
   static const unsigned int PROBLEM_UNPAIRED_BLUEPRINT = 4;
 
   mutable std::set<QString> m_Active_ESPs;
+  std::shared_ptr<StarfieldUnmanagedMods> m_UnmanagedMods;
 };
 
 #endif  // GAMEStarfield_H

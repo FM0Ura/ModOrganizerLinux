@@ -117,13 +117,13 @@ As máscaras (§4) valem até desmontar e sobrevivem a `update`.
 | `lookup`, `getattr`, `readdir` | Pela árvore; atributos do arquivo real (`fstatat`). |
 | `open`, `read` | Abre o arquivo real da camada vencedora. Tenta **FUSE passthrough** (kernel ≥ 6.9); como o kernel exige `CAP_SYS_ADMIN` para registrar o arquivo, sem privilégio o caminho normal é `pread` no próprio processo. A primeira recusa desliga a tentativa até desmontar. |
 | `write`, `truncate`, `chmod`, `utimens`, `fsync` | No arquivo real da camada vencedora (mod **ou** original). |
-| `create`, `mkdir` | Na camada de criação, no mesmo caminho relativo; diretórios-pai que faltarem são criados nela. Raiz só com mappings de arquivo: na pasta real (camada original), §3.2. |
+| `create`, `mkdir` | Na camada de criação, no mesmo caminho relativo; diretórios-pai que faltarem são criados nela. Raiz só com mappings de arquivo: na pasta real (camada original), §3.2. Recriar o arquivo de um mapping de arquivo que foi apagado (ex.: `plugins.txt`) grava no arquivo mapeado (o do perfil), com o nome que ele tem lá. |
 | `unlink`, `rmdir` — camada de mod | Apaga o arquivo real e **mascara** o caminho, para que uma versão de camada inferior não reapareça na sessão. |
 | `unlink`, `rmdir` — camada original | Só mascara. O arquivo do jogo não é apagado. Raiz só com mappings de arquivo: apaga de fato, como numa camada de mod (§3.2). |
 | `rename` — origem em camada de mod ou de criação | Move dentro da própria camada (`renameat`), criando os pais nela se preciso. Se o destino existe noutra camada, ele fica mascarado. |
 | `rename` — arquivo da camada original | Copia para a camada de criação no caminho de destino (conteúdo, modo e datas) e mascara a origem; sem camada de criação que cubra o destino, `EROFS`. Raiz só com mappings de arquivo: move dentro da pasta real, como numa camada de mod (§3.2). |
 | `rename` — diretório presente em mais de uma camada, diretório da camada original (numa raiz com mapping de diretório), ou arquivo vindo de mapping de arquivo | `EXDEV`: o programa copia e apaga, como faria entre discos (e a exclusão segue as regras acima). |
-| `rename` sobre um destino que vem de mapping de arquivo (ex.: temporário renomeado para `plugins.txt`) | `EXDEV`: quem aceita cópia (`MoveFileEx` com `MOVEFILE_COPY_ALLOWED`) copia e apaga, gravando no arquivo mapeado (o do perfil); mover só mascararia o mapping e a mudança se perderia. |
+| `rename` sobre um destino que vem de mapping de arquivo (ex.: temporário renomeado para `plugins.txt`) | `EXDEV`: quem aceita cópia (`MoveFileEx` com `MOVEFILE_COPY_ALLOWED`) copia e apaga, gravando no arquivo mapeado (o do perfil); mover só mascararia o mapping e a mudança se perderia. Vale também se o destino mapeado foi apagado antes do rename. |
 | `rename` com `RENAME_EXCHANGE`/`RENAME_WHITEOUT` | `EINVAL`. |
 | `symlink`, `link`, `mknod`, xattrs | `EPERM`/`ENOTSUP` (não usados pelos jogos). Links simbólicos dentro das camadas são seguidos, como no USVFS: a visão não tem links; um link quebrado fica fora da árvore com aviso no log. |
 | `statfs` | Da camada de criação. |

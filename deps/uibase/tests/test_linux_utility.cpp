@@ -4,9 +4,15 @@
 #include <gtest/gtest.h>
 
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <tuple>
+
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <QBuffer>
 #include <QByteArray>
@@ -19,9 +25,11 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
 
 #include <uibase/errorcodes.h>
+#include <uibase/linux/inifile.h>
 #include <uibase/linux/peicon.h>
 #include <uibase/log.h>
 #include <uibase/registry.h>
@@ -29,6 +37,7 @@
 #include <uibase/utility.h>
 
 using namespace MOBase;
+using namespace Qt::StringLiterals;
 
 namespace
 {
@@ -202,6 +211,64 @@ TEST(ShellDelete, RecycleMissingFileFails)
   EXPECT_EQ(errno, ENOENT);
 }
 
+// a file on another file system than the home trash goes to the trash of that file
+// system, $topdir/.Trash-$uid, with a path relative to it
+TEST(ShellDelete, RecycleOnAnotherFileSystem)
+{
+  QTemporaryDir home;
+  QTemporaryDir other("/dev/shm/mo2-trash-XXXXXX");
+  struct stat homeStat, otherStat, topStat;
+  if (!home.isValid() || !other.isValid() ||
+      ::stat(qPrintable(home.path()), &homeStat) != 0 ||
+      ::stat(qPrintable(other.path()), &otherStat) != 0 ||
+      ::stat("/dev/shm", &topStat) != 0 || homeStat.st_dev == otherStat.st_dev ||
+      topStat.st_dev != otherStat.st_dev) {
+    GTEST_SKIP() << "/dev/shm is not another file system";
+  }
+  ScopedEnv data("XDG_DATA_HOME", home.filePath("data"));
+
+  // unique: the trash may be used by others
+  const QString unique = QFileInfo(other.path()).fileName();
+  const QString name   = unique + " file.txt";
+  const QString trash  = "/dev/shm/.Trash-" + QString::number(::getuid());
+  const bool existed   = QFileInfo::exists(trash);
+  writeFile(other.filePath(name), "trash me");
+
+  EXPECT_TRUE(shellDelete({other.filePath(name)}, true)) << std::strerror(errno);
+  EXPECT_FALSE(QFileInfo::exists(other.filePath(name)));
+  EXPECT_FALSE(QFileInfo::exists(home.filePath("data/Trash/files/" + name)));
+  EXPECT_EQ(readFile(trash + "/files/" + name), "trash me");
+  EXPECT_TRUE(readFile(trash + "/info/" + name + ".trashinfo")
+                  .contains("\nPath=" + unique.toUtf8() + "/" + unique.toUtf8() +
+                            "%20file.txt\n"));
+
+  struct stat st;
+  if (::lstat(qPrintable(trash), &st) == 0 && !existed) {
+    EXPECT_EQ(st.st_mode & 07777, 0700u);
+  }
+
+  QFile::remove(trash + "/files/" + name);
+  QFile::remove(trash + "/info/" + name + ".trashinfo");
+
+  // a file in the top directory itself
+  const QString top = "/dev/shm/" + unique + ".top";
+  writeFile(top, "top");
+  EXPECT_TRUE(shellDelete({top}, true)) << std::strerror(errno);
+  EXPECT_FALSE(QFileInfo::exists(top));
+  EXPECT_TRUE(readFile(trash + "/info/" + unique + ".top.trashinfo")
+                  .contains("\nPath=" + unique.toUtf8() + ".top\n"));
+  QFile::remove(top);
+  QFile::remove(trash + "/files/" + unique + ".top");
+  QFile::remove(trash + "/info/" + unique + ".top.trashinfo");
+
+  if (!existed) {
+    // only removes empty directories
+    QDir().rmdir(trash + "/files");
+    QDir().rmdir(trash + "/info");
+    QDir().rmdir(trash);
+  }
+}
+
 TEST(ShellDelete, RecycleWithTrailingSlash)
 {
   QTemporaryDir tmp;
@@ -348,6 +415,242 @@ TEST(ShellRename, RenamesAndReportsErrno)
   EXPECT_EQ(r.message(), QString::fromStdWString(formatSystemMessage(ENOENT)));
 }
 
+// * and ? are valid in the names of files on Linux: a name that exists is that file
+// only
+TEST(ShellDelete, ExistingNameWithWildcardIsNotExpanded)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  ScopedEnv data("XDG_DATA_HOME", tmp.filePath("data"));
+
+  for (const bool recycle : {false, true}) {
+    writeFile(tmp.filePath("mods/Mod */a.txt"), "x");
+    writeFile(tmp.filePath("mods/Mod A/a.txt"), "x");
+    writeFile(tmp.filePath("mods/what?.txt"), "x");
+    writeFile(tmp.filePath("mods/whats.txt"), "x");
+
+    ASSERT_TRUE(shellDelete(
+        {tmp.filePath("mods/Mod *"), tmp.filePath("mods/what?.txt")}, recycle));
+
+    EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/Mod *")));
+    EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/what?.txt")));
+    EXPECT_TRUE(QFileInfo::exists(tmp.filePath("mods/Mod A/a.txt")));
+    EXPECT_TRUE(QFileInfo::exists(tmp.filePath("mods/whats.txt")));
+  }
+
+  // without a file of that name it is still a wildcard
+  ASSERT_TRUE(shellDelete({tmp.filePath("mods/what?.txt")}, false));
+  EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/whats.txt")));
+}
+
+TEST(ShellMove, ExistingNameWithWildcardIsNotExpanded)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  writeFile(tmp.filePath("save *.ess"), "star");
+  writeFile(tmp.filePath("save 1.ess"), "one");
+
+  // a pair of names: the destination is a file, not a directory
+  ASSERT_TRUE(shellMove(tmp.filePath("save *.ess"), tmp.filePath("moved.ess")));
+  EXPECT_EQ(readFile(tmp.filePath("moved.ess")), "star");
+  EXPECT_EQ(readFile(tmp.filePath("save 1.ess")), "one");
+}
+
+TEST(ShellMove, ContentsOfDirectory)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  writeFile(tmp.filePath("overwrite/a.txt"), "a");
+  writeFile(tmp.filePath("overwrite/.hidden"), "h");
+  writeFile(tmp.filePath("overwrite/SKSE/b.txt"), "b");
+  writeFile(tmp.filePath("mod/SKSE/c.txt"), "c");
+
+  ASSERT_TRUE(shellMove(tmp.filePath("overwrite/*"), tmp.filePath("mod"), false));
+  EXPECT_EQ(readFile(tmp.filePath("mod/a.txt")), "a");
+  EXPECT_EQ(readFile(tmp.filePath("mod/.hidden")), "h");
+  EXPECT_EQ(readFile(tmp.filePath("mod/SKSE/b.txt")), "b");
+  EXPECT_EQ(readFile(tmp.filePath("mod/SKSE/c.txt")), "c");
+  EXPECT_TRUE(QDir(tmp.filePath("overwrite"))
+                  .isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+}
+
+// --- links (shell::Open(QUrl) and SetUrlHandler()) --------------------------------
+
+namespace
+{
+
+// fake programs in a PATH of their own, before the real one: each writes its name and
+// its arguments, one per line, to <program>.args
+class ShellOpenUrl : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    ASSERT_TRUE(m_tmp.isValid());
+    writeProgram("bin/xdg-open");
+    m_path.emplace("PATH", m_tmp.filePath("bin") + ":" + qEnvironmentVariable("PATH"));
+    // the tests may run in a distrobox
+    m_container.emplace("CONTAINER_ID", "");
+  }
+
+  void TearDown() override { shell::SetUrlHandler(""); }
+
+  void writeProgram(const QString& name, const QByteArray& last = "")
+  {
+    const QString path = m_tmp.filePath(name);
+    writeFile(path, "#!/bin/sh\n"
+                    "printf '%s\\n' \"$@\" > \"$0.tmp\"\n"
+                    "mv \"$0.tmp\" \"$0.args\"\n" +
+                        last);
+    ASSERT_TRUE(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner |
+                                                QFile::ExeOwner));
+  }
+
+  // the arguments the program was started with (it is detached: waits for them)
+  QStringList args(const QString& name) const
+  {
+    const QString path = m_tmp.filePath(name + ".args");
+    for (int i = 0; i < 500 && !QFile::exists(path); ++i) {
+      QThread::msleep(10);
+    }
+    if (!QFile::exists(path)) {
+      return {"(not started)"};
+    }
+    auto lines = QString::fromUtf8(readFile(path)).split('\n');
+    lines.removeLast();
+    return lines;
+  }
+
+  bool started(const QString& name) const
+  {
+    return QFile::exists(m_tmp.filePath(name + ".args"));
+  }
+
+  QTemporaryDir m_tmp;
+  std::optional<ScopedEnv> m_path, m_container;
+};
+
+}  // namespace
+
+TEST_F(ShellOpenUrl, SystemHandlerWithoutCommand)
+{
+  shell::SetUrlHandler("");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com/a?b=c")).success());
+  EXPECT_EQ(args("bin/xdg-open"), QStringList{"https://example.com/a?b=c"});
+}
+
+TEST_F(ShellOpenUrl, CustomCommand)
+{
+  writeProgram("my browser/run");
+  shell::SetUrlHandler("\"" + m_tmp.filePath("my browser/run") +
+                       "\" --new-window \"%1\" --app=%1 100%%");
+
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com/a%20b?c=%1&d=%%")).success());
+
+  // the placeholders in the url itself are not replaced
+  const auto url =
+      QUrl("https://example.com/a%20b?c=%1&d=%%").toString(QUrl::FullyEncoded);
+  EXPECT_EQ(args("my browser/run"),
+            (QStringList{"--new-window", url, "--app=" + url, "100%"}));
+  EXPECT_FALSE(started("bin/xdg-open"));
+}
+
+TEST_F(ShellOpenUrl, UrlIsOneArgument)
+{
+  writeProgram("bin/browser");
+  shell::SetUrlHandler("browser %1");
+
+  const QString mark = m_tmp.filePath("mark");
+  const QUrl url("https://example.com/\" --evil \"; touch " + mark + "; $(touch " +
+                 mark + ") `touch " + mark + "`");
+  EXPECT_TRUE(shell::Open(url).success());
+
+  EXPECT_EQ(args("bin/browser"), QStringList{url.toString(QUrl::FullyEncoded)});
+  EXPECT_FALSE(QFile::exists(mark));
+}
+
+TEST_F(ShellOpenUrl, UrlIsNeverAnOption)
+{
+  writeProgram("bin/browser");
+  shell::SetUrlHandler("browser %1");
+
+  auto r = shell::Open(QUrl("--load-extension=/tmp/evil"));
+  EXPECT_FALSE(r.success());
+  EXPECT_EQ(r.error(), static_cast<DWORD>(EINVAL));
+  EXPECT_FALSE(started("bin/browser"));
+}
+
+// like on Windows, the command runs as it is, without the url
+TEST_F(ShellOpenUrl, CommandWithoutPlaceholder)
+{
+  writeProgram("bin/browser");
+  shell::SetUrlHandler("browser --new-window");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com")).success());
+  EXPECT_EQ(args("bin/browser"), QStringList{"--new-window"});
+}
+
+// like on Windows, there is no fallback to the system handler
+TEST_F(ShellOpenUrl, InvalidCommandFails)
+{
+  writeFile(m_tmp.filePath("not-executable"), "");
+
+  const std::pair<QString, int> commands[] = {
+      {"mo2-no-such-browser \"%1\"", ENOENT},
+      {m_tmp.filePath("missing") + " \"%1\"", ENOENT},
+      {m_tmp.filePath("not-executable") + " \"%1\"", EACCES},
+      {"%1", ENOENT},
+      {"  ", EINVAL},
+  };
+
+  for (const auto& [command, error] : commands) {
+    shell::SetUrlHandler(command);
+    auto r = shell::Open(QUrl("https://example.com"));
+    EXPECT_FALSE(r.success()) << command.toStdString();
+    EXPECT_EQ(r.error(), static_cast<DWORD>(error)) << command.toStdString();
+  }
+
+  EXPECT_FALSE(started("bin/xdg-open"));
+}
+
+TEST_F(ShellOpenUrl, FilesKeepTheSystemHandler)
+{
+  writeProgram("bin/browser");
+  writeFile(m_tmp.filePath("file.txt"), "");
+  shell::SetUrlHandler("browser %1");
+  EXPECT_TRUE(shell::Open(m_tmp.filePath("file.txt")).success());
+  EXPECT_EQ(args("bin/xdg-open"),
+            QStringList{QUrl::fromLocalFile(m_tmp.filePath("file.txt")).toString()});
+  EXPECT_FALSE(started("bin/browser"));
+}
+
+// in a distrobox the browser is a program of the host, like xdg-open
+TEST_F(ShellOpenUrl, CustomCommandRunsOnTheHostOfADistrobox)
+{
+  const ScopedEnv container("CONTAINER_ID", "box");
+  // the first call asks whether the host has the browser, the second starts it
+  writeProgram("bin/distrobox-host-exec",
+               "[ \"$1\" != sh ] || mv \"$0.args\" \"$0.check\"\n"
+               "[ \"$5\" != missing ]\n");
+
+  shell::SetUrlHandler("firefox --new-tab \"%1\"");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com")).success());
+  EXPECT_EQ(args("bin/distrobox-host-exec"),
+            (QStringList{"firefox", "--new-tab", "https://example.com"}));
+  EXPECT_TRUE(QFile::remove(m_tmp.filePath("bin/distrobox-host-exec.args")));
+
+  shell::SetUrlHandler("missing \"%1\"");
+  auto r = shell::Open(QUrl("https://example.com"));
+  EXPECT_FALSE(r.success());
+  EXPECT_EQ(r.error(), static_cast<DWORD>(ENOENT));
+  EXPECT_FALSE(started("bin/distrobox-host-exec"));
+
+  // a command that already goes to the host is not sent there twice
+  shell::SetUrlHandler("distrobox-host-exec firefox %1");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com")).success());
+  EXPECT_EQ(args("bin/distrobox-host-exec"),
+            (QStringList{"firefox", "https://example.com"}));
+}
+
 // --- INI files (WritePrivateProfileString) ---------------------------------------
 
 TEST(Registry, WritesIni)
@@ -407,6 +710,233 @@ TEST(Registry, FailsWithoutDirectory)
   errno = 0;
   EXPECT_FALSE(WriteRegistryValue(L"A", L"b", L"c", wpath.c_str()));
   EXPECT_EQ(errno, ENOENT);
+}
+
+// a write that fails halfway (disk full, here the limit of the size of a file) must not
+// lose what the file had
+TEST(Registry, FailedWriteKeepsTheFile)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("big.ini");
+  const auto wpath   = path.toStdWString();
+
+  const QByteArray content = "[A]\r\nkey=old\r\n; " + QByteArray(8000, 'x') + "\r\n";
+  writeFile(path, content);
+
+  struct rlimit old;
+  ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &old), 0);
+  auto* oldHandler     = std::signal(SIGXFSZ, SIG_IGN);
+  struct rlimit limit  = old;
+  limit.rlim_cur       = 4096;
+  const bool limited   = ::setrlimit(RLIMIT_FSIZE, &limit) == 0;
+  errno                = 0;
+  const bool written   = WriteRegistryValue(L"A", L"key", L"new", wpath.c_str());
+  const int writeErrno = errno;
+  ::setrlimit(RLIMIT_FSIZE, &old);
+  std::signal(SIGXFSZ, oldHandler);
+
+  ASSERT_TRUE(limited);
+  EXPECT_FALSE(written);
+  EXPECT_EQ(writeErrno, EFBIG);
+  EXPECT_TRUE(readFile(path) == content) << readFile(path).size() << " bytes left";
+
+  // nothing else is left behind
+  EXPECT_EQ(QDir(tmp.path()).entryList(QDir::Files | QDir::Hidden),
+            QStringList{"big.ini"});
+}
+
+TEST(Registry, KeepsPermissionsAndLinks)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("real/file.ini");
+  const QString link = tmp.filePath("link.ini");
+  const QString hard = tmp.filePath("hard.ini");
+
+  writeFile(path, "[A]\nkey=1\n");
+  ASSERT_EQ(::chmod(qPrintable(path), 0640), 0);
+  ASSERT_EQ(::symlink("real/file.ini", qPrintable(link)), 0);
+
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"2", link.toStdWString().c_str()));
+  EXPECT_TRUE(QFileInfo(link).isSymLink());
+  EXPECT_EQ(readFile(path), "[A]\nkey=2\n");
+
+  struct stat st;
+  ASSERT_EQ(::stat(qPrintable(path), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 0640u);
+
+  // both names keep showing the same file
+  ASSERT_EQ(::link(qPrintable(path), qPrintable(hard)), 0);
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"3", path.toStdWString().c_str()));
+  EXPECT_EQ(readFile(hard), "[A]\nkey=3\n");
+}
+
+TEST(Registry, ReadOnlyFileAndDirectory)
+{
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root ignores the permissions";
+  }
+
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("dir/file.ini");
+  const QString dir  = tmp.filePath("dir");
+  const auto wpath   = path.toStdWString();
+  writeFile(path, "[A]\nkey=1\n");
+
+  // a read-only file is refused, although its directory would allow replacing it
+  ASSERT_EQ(::chmod(qPrintable(path), 0444), 0);
+  errno = 0;
+  EXPECT_FALSE(WriteRegistryValue(L"A", L"key", L"2", wpath.c_str()));
+  EXPECT_EQ(errno, EACCES);
+  EXPECT_EQ(readFile(path), "[A]\nkey=1\n");
+
+  // a writable file in a read-only directory can only be written in place
+  ASSERT_EQ(::chmod(qPrintable(path), 0644), 0);
+  ASSERT_EQ(::chmod(qPrintable(dir), 0555), 0);
+  EXPECT_TRUE(WriteRegistryValue(L"A", L"key", L"3", wpath.c_str()));
+  ASSERT_EQ(::chmod(qPrintable(dir), 0755), 0);
+  EXPECT_EQ(readFile(path), "[A]\nkey=3\n");
+}
+
+// UTF-16LE with a BOM, as Windows writes it
+QByteArray utf16(const QString& text)
+{
+  QByteArray data("\xff\xfe");
+  for (const QChar c : text) {
+    data += static_cast<char>(c.unicode() & 0xff);
+    data += static_cast<char>(c.unicode() >> 8);
+  }
+  return data;
+}
+
+QString readIniValue(const QString& path, const wchar_t* section, const wchar_t* key)
+{
+  wchar_t buffer[256];
+  const DWORD n = MOBase::linux::getPrivateProfileString(
+      section, key, L"<missing>", buffer, 256, path.toStdWString().c_str());
+  return QString::fromWCharArray(buffer, static_cast<qsizetype>(n));
+}
+
+TEST(Registry, KeepsUtf16)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("utf16.ini");
+  const auto wpath   = path.toStdWString();
+
+  writeFile(path, utf16(u"; caf\u00e9 \u0a0d\r\n[A]\r\nkey=1\r\n\r\n[B]\r\nx=1"_s));
+  ASSERT_TRUE(WriteRegistryValue(L"a", L"KEY", L"\u65e5\u672c", wpath.c_str()));
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"\u00e9", L"2", wpath.c_str()));
+  ASSERT_TRUE(WriteRegistryValue(L"B", L"y", L"3", wpath.c_str()));
+  EXPECT_EQ(readFile(path),
+            utf16(u"; caf\u00e9 \u0a0d\r\n[A]\r\nkey=\u65e5\u672c\r\n\u00e9=2\r\n"
+                  u"\r\n[B]\r\nx=1\r\ny=3\r\n"_s));
+  EXPECT_EQ(readIniValue(path, L"A", L"key"), u"\u65e5\u672c"_s);
+
+  // a file with only the BOM is one too
+  writeFile(path, utf16({}));
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"k", L"v", wpath.c_str()));
+  EXPECT_EQ(readFile(path), utf16(u"[A]\r\nk=v\r\n"_s));
+}
+
+TEST(Registry, KeepsUtf8)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("utf8.ini");
+  const auto wpath   = path.toStdWString();
+
+  // with and without a BOM
+  for (const QByteArray bom : {"\xef\xbb\xbf", ""}) {
+    writeFile(path, bom + "[A]\nname=caf\xc3\xa9\nkey=1\n");
+    ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"\u65e5", wpath.c_str()));
+    EXPECT_EQ(readFile(path), bom + "[A]\nname=caf\xc3\xa9\nkey=\xe6\x97\xa5\n");
+    EXPECT_EQ(readIniValue(path, L"A", L"key"), u"\u65e5"_s);
+  }
+}
+
+TEST(Registry, KeepsAnsi)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("ansi.ini");
+  const auto wpath   = path.toStdWString();
+
+  // 0x81 isn't assigned in Windows-1252, it must survive as well
+  writeFile(path, "; \x81\x93\xff\r\n[A]\r\ncaf\xe9=1\r\nkey=1\r\n");
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"\u00e9\u2019", wpath.c_str()));
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"CAF\u00c9", L"2", wpath.c_str()));
+
+  const QByteArray expected = "; \x81\x93\xff\r\n[A]\r\ncaf\xe9=2\r\nkey=\xe9\x92\r\n";
+  EXPECT_EQ(readFile(path), expected);
+  EXPECT_EQ(readIniValue(path, L"A", L"key"), u"\u00e9\u2019"_s);
+
+  // what the code page doesn't have is refused, in a value, a key or a section
+  for (const auto& [section, key, value] :
+       {std::tuple{L"A", L"key", L"\u65e5"}, std::tuple{L"A", L"\u65e5", L"1"},
+        std::tuple{L"\u65e5", L"key", L"1"}}) {
+    errno = 0;
+    EXPECT_FALSE(WriteRegistryValue(section, key, value, wpath.c_str()));
+    EXPECT_EQ(errno, EILSEQ);
+    EXPECT_EQ(readFile(path), expected);
+  }
+
+  // a BOM doesn't make the rest valid UTF-8
+  writeFile(path, "\xef\xbb\xbf[A]\nname=caf\xe9\nkey=1\n");
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"\u00e9", wpath.c_str()));
+  EXPECT_EQ(readFile(path), "\xef\xbb\xbf[A]\nname=caf\xe9\nkey=\xe9\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"name"), u"caf\u00e9"_s);
+}
+
+TEST(Registry, RefusesBrokenEncodings)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("broken.ini");
+  const auto wpath   = path.toStdWString();
+
+  // UTF-16BE, which Windows doesn't read either, and half a UTF-16 character
+  for (const QByteArray& content :
+       {QByteArray("\xfe\xff\0[\0A\0]", 8), QByteArray("\xff\xfe[\0A\0]\0\n", 9)}) {
+    writeFile(path, content);
+    errno = 0;
+    EXPECT_FALSE(WriteRegistryValue(L"A", L"key", L"1", wpath.c_str()));
+    EXPECT_EQ(errno, EILSEQ);
+    EXPECT_EQ(readFile(path), content);
+  }
+}
+
+// the reader and the writer use the first section of a name, like Windows
+TEST(Registry, RepeatedSection)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("repeated.ini");
+  const auto wpath   = path.toStdWString();
+
+  writeFile(path, "[A]\na=1\n[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"<missing>"_s);
+
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"b", L"4", wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[A]\na=1\nb=4\n[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"4"_s);
+
+  // a removed key doesn't come back from the other section
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"b", nullptr, wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[A]\na=1\n[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"<missing>"_s);
+
+  ASSERT_TRUE(WriteRegistryValue(L"A", nullptr, nullptr, wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"3"_s);
+
+  // the closing bracket isn't needed
+  writeFile(path, "[A\na=1\n[A]\na=2\n");
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"a", L"3", wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[A\na=3\n[A]\na=2\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"a"), u"3"_s);
 }
 
 // --- PE version resources --------------------------------------------------------
@@ -591,9 +1121,10 @@ void patchPngSize(QByteArray& pe, int index, std::uint32_t size)
 // size of the `i`-th ICONDIRENTRY of an .ico
 std::uint32_t icoEntrySize(const QByteArray& ico, int i)
 {
-  const auto* p = reinterpret_cast<const unsigned char*>(ico.constData()) + 6 + 16 * i + 8;
-  return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) |
-         (std::uint32_t(p[3]) << 24);
+  const auto* p =
+      reinterpret_cast<const unsigned char*>(ico.constData()) + 6 + 16 * i + 8;
+  return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+         (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
 }
 
 }  // namespace
