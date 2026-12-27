@@ -11,7 +11,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -48,10 +48,30 @@ pub const TMP_PREFIX: &str = ".mo2-vfs-tmp-";
 /// Entries hidden by the VFS itself (deletions and renames); they outlive tree rebuilds.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Whiteouts {
-    /// Hide every layer at this (folded) virtual path.
-    pub paths: BTreeSet<Key>,
+    /// Hide, at this (folded) virtual path, the layers that were mounted when it was hidden
+    /// (their `source`): a mod that a later update brings is shown.
+    pub paths: BTreeMap<Key, Arc<BTreeSet<PathBuf>>>,
     /// Hide one layer's entry at a path: (`source` of the layer, folded virtual path).
     pub origins: BTreeSet<(PathBuf, Key)>,
+}
+
+impl Whiteouts {
+    /// The hidden paths whose set of layers matches. The set is shared by the paths hidden
+    /// between two updates, so it is only tested when it changes.
+    fn select_paths(
+        &self,
+        matches: impl Fn(&BTreeSet<PathBuf>) -> bool,
+    ) -> impl Iterator<Item = &Key> {
+        let mut last: Option<(&Arc<BTreeSet<PathBuf>>, bool)> = None;
+        self.paths.iter().filter_map(move |(key, sources)| {
+            let ok = match last {
+                Some((s, ok)) if Arc::ptr_eq(s, sources) => ok,
+                _ => matches(sources),
+            };
+            last = Some((sources, ok));
+            ok.then_some(key)
+        })
+    }
 }
 
 pub struct Tree {
@@ -67,7 +87,8 @@ impl Tree {
 
     /// Builds the merged tree: layers in increasing priority, the last one wins. Origin
     /// whiteouts are applied while scanning (the next layer down then shows through); path
-    /// whiteouts remove the node afterwards.
+    /// whiteouts remove the node afterwards, unless there are layers they don't hide: then
+    /// they too are applied while scanning the others.
     ///
     /// The layers are scanned in parallel (one task per layer, `available_parallelism`
     /// workers) and merged one by one in priority order on the calling thread, so the result
@@ -91,7 +112,7 @@ impl Tree {
         let workers = workers.clamp(1, list.len().max(1));
         if workers == 1 {
             for layer in list {
-                b.add_layer(layer, scan_layer(layer, skip, whiteouts));
+                b.add_layer(layer, scan_layer(layer, &layers.sources, skip, whiteouts));
             }
         } else {
             let next = AtomicUsize::new(0);
@@ -110,7 +131,10 @@ impl Tree {
                                 None => k,
                             };
                             let Some(layer) = list.get(i) else { break };
-                            if tx.send((i, scan_layer(layer, skip, whiteouts))).is_err() {
+                            if tx
+                                .send((i, scan_layer(layer, &layers.sources, skip, whiteouts)))
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -133,7 +157,7 @@ impl Tree {
             nodes: b.finish(workers),
             whiteouts: whiteouts.clone(),
         };
-        for key in &whiteouts.paths {
+        for key in whiteouts.select_paths(|hidden| layers.sources.is_subset(hidden)) {
             if let Some(id) = tree.lookup_key(key) {
                 tree.remove(id);
             }
@@ -146,12 +170,20 @@ impl Tree {
         &self.whiteouts
     }
 
-    /// Hides every layer at `vpath` on rebuilds. Does not touch the nodes.
-    pub fn whiteout_path(&mut self, vpath: &Path) {
+    /// Hides `layers`, and those already hidden there, at `vpath` on rebuilds. Does not touch
+    /// the nodes.
+    pub fn whiteout_path(&mut self, vpath: &Path, layers: &Layers) {
         let key = fold_path(vpath);
-        if !key.0.is_empty() {
-            self.whiteouts.paths.insert(key);
+        if key.0.is_empty() {
+            return;
         }
+        let sources = match self.whiteouts.paths.get(&key) {
+            Some(old) if !old.is_subset(&layers.sources) => {
+                Arc::new(old.union(&layers.sources).cloned().collect())
+            }
+            _ => layers.sources.clone(),
+        };
+        self.whiteouts.paths.insert(key, sources);
     }
 
     /// Hides the entry of the layer whose `source` is given at `vpath` on rebuilds.
@@ -389,13 +421,23 @@ fn target_components(layer: &Layer) -> Vec<&OsStr> {
 
 /// Reads one layer from the disk. Touches nothing shared, so layers can be scanned in
 /// parallel; the merge (`Builder::add_layer`) then happens in priority order.
-fn scan_layer(layer: &Layer, skip: &Skip, whiteouts: &Whiteouts) -> Scan {
-    // Folded virtual paths hidden for this layer by origin whiteouts.
+fn scan_layer(
+    layer: &Layer,
+    mounted: &BTreeSet<PathBuf>,
+    skip: &Skip,
+    whiteouts: &Whiteouts,
+) -> Scan {
+    // Folded virtual paths hidden for this layer.
     let hidden: HashSet<&[u8]> = whiteouts
         .origins
         .iter()
         .filter(|(source, _)| *source == layer.source)
         .map(|(_, key)| key.0.as_slice())
+        .chain(
+            whiteouts
+                .select_paths(|hidden| hidden.contains(&layer.source) && !mounted.is_subset(hidden))
+                .map(|key| key.0.as_slice()),
+        )
         .collect();
     let target = fold_path(&layer.target);
     if let Some(file) = &layer.file {
@@ -1307,8 +1349,10 @@ mod tests {
             for layer in &layers.list {
                 add_layer(&mut tree, layer, skip);
             }
-            for key in &whiteouts.paths {
-                if let Some(id) = tree.lookup_key(key) {
+            for (key, sources) in &whiteouts.paths {
+                if layers.sources.is_subset(sources)
+                    && let Some(id) = tree.lookup_key(key)
+                {
                     tree.remove(id);
                 }
             }
@@ -1426,10 +1470,14 @@ mod tests {
         }
 
         fn origin_hidden(t: &Tree, layer: &Layer, vpath: &Path) -> bool {
-            !t.whiteouts.origins.is_empty()
-                && t.whiteouts
-                    .origins
-                    .contains(&(layer.source.clone(), fold_path(vpath)))
+            let key = fold_path(vpath);
+            t.whiteouts
+                .origins
+                .contains(&(layer.source.clone(), key.clone()))
+                || t.whiteouts
+                    .paths
+                    .get(&key)
+                    .is_some_and(|s| s.contains(&layer.source))
         }
 
         fn scan(
@@ -1450,11 +1498,7 @@ mod tests {
                 Err(_) => return,
             };
             names.sort();
-            let vdir = if t.whiteouts.origins.is_empty() {
-                PathBuf::new()
-            } else {
-                t.path_of(node)
-            };
+            let vdir = t.path_of(node);
             for name in names {
                 let child_rel = rel.join(&name);
                 if !layer.original && name.as_bytes().starts_with(TMP_PREFIX.as_bytes()) {
@@ -1545,9 +1589,16 @@ mod tests {
         assert_same(&reference, &Tree::build_with(layers, skip, whiteouts));
     }
 
-    fn whiteouts(paths: &[&str], origins: &[(PathBuf, &str)]) -> Whiteouts {
+    fn whiteouts(
+        hidden: &Arc<BTreeSet<PathBuf>>,
+        paths: &[&str],
+        origins: &[(PathBuf, &str)],
+    ) -> Whiteouts {
         Whiteouts {
-            paths: paths.iter().map(|p| fold_path(Path::new(p))).collect(),
+            paths: paths
+                .iter()
+                .map(|p| (fold_path(Path::new(p)), hidden.clone()))
+                .collect(),
             origins: origins
                 .iter()
                 .map(|(s, p)| (s.clone(), fold_path(Path::new(p))))
@@ -1625,7 +1676,8 @@ mod tests {
         let none = Whiteouts::default();
         assert_equivalent(&layers, &Skip::default(), &none);
         assert_equivalent(&layers, &skip, &none);
-        let w = whiteouts(
+        let mut w = whiteouts(
+            &layers.sources,
             &["textures/rock.dds", "bar", "new/deep/sub", "nothing/here"],
             &[
                 (t.join("C"), "textures/rock.dds"),
@@ -1638,8 +1690,19 @@ mod tests {
             ],
         );
         assert_equivalent(&layers, &skip, &w);
+        // paths hidden before B and C were mounted, next to others
+        let before = layers
+            .sources
+            .iter()
+            .filter(|s| !s.ends_with("B") && !s.ends_with("C"));
+        let before = Arc::new(before.cloned().collect());
+        for p in ["textures/rock.dds", "bar", "foo"] {
+            w.paths.insert(fold_path(Path::new(p)), Arc::clone(&before));
+        }
+        assert_equivalent(&layers, &skip, &w);
         // an origin whiteout alone
-        assert_equivalent(&layers, &skip, &whiteouts(&[], &[(t.join("A"), "foo/x")]));
+        let w = whiteouts(&layers.sources, &[], &[(t.join("A"), "foo/x")]);
+        assert_equivalent(&layers, &skip, &w);
         std::fs::set_permissions(&locked, mode(0o755)).unwrap();
     }
 
@@ -1696,7 +1759,8 @@ mod tests {
         let skip = Skip::new(&[".mohidden".to_string()], &["FOMOD".to_string()]);
         assert_equivalent(&layers, &Skip::default(), &Whiteouts::default());
         assert_equivalent(&layers, &skip, &Whiteouts::default());
-        let w = whiteouts(
+        let mut w = whiteouts(
+            &layers.sources,
             &["tex/a", "mesh"],
             &[
                 (tmp.path().join("L03"), "tex"),
@@ -1704,6 +1768,12 @@ mod tests {
                 (tmp.path().join("L39"), "mesh/a/tex"),
             ],
         );
+        assert_equivalent(&layers, &skip, &w);
+        // hidden while only some of the layers were mounted
+        let some = Arc::new(layers.sources.iter().step_by(3).cloned().collect());
+        for p in ["tex/a", "mesh", "tex/tex", "b.dds"] {
+            w.paths.insert(fold_path(Path::new(p)), Arc::clone(&some));
+        }
         assert_equivalent(&layers, &skip, &w);
     }
 
