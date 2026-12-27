@@ -4,7 +4,7 @@ use crate::fs::{Vfs, VfsOptions, VfsShared};
 use crate::inodes::Inodes;
 use crate::layer::{Layers, Skip, layers_over, open_layers};
 use crate::mapping::{Mapping, RootSpec, plan_roots};
-use crate::state::{self, StateFile};
+use crate::state::{self, Owned, StateFile};
 use crate::tree::{Kind, NodeId, Tree};
 use fuser::{BackgroundSession, INodeNo};
 use serde::{Deserialize, Serialize};
@@ -159,6 +159,11 @@ impl Session {
             let root = mount_root(spec, &skip, &options)?;
             session.roots.push(root);
         }
+        for root in &session.roots {
+            let others = session.roots.iter().filter(|r| !std::ptr::eq(*r, root));
+            let others = others.map(|r| Arc::downgrade(&r.shared)).collect();
+            let _ = root.shared.peers.set(others);
+        }
         let paths = session.roots();
         StateFile::write_in(state_dir, std::process::id(), &paths)
             .map_err(|e| SessionError::io("cannot write the state file in", state_dir, &e))?;
@@ -242,27 +247,28 @@ impl Session {
         &self.state_dir
     }
 
-    /// A root that cannot be unmounted stays in the state file, so that `--cleanup` can
-    /// still find it once this process is gone.
+    /// Only the mounts of this process are unmounted, not one that another helper made on
+    /// the same path since. A root that cannot be unmounted stays in the state file, so
+    /// that `--cleanup` can still find it once this process is gone.
     fn shutdown(&mut self) -> Result<(), SessionError> {
         let mut first_err: Option<SessionError> = None;
         let mut failed = Vec::new();
-        let mounted = state::mounted_mo2_vfs();
         for root in std::mem::take(&mut self.roots) {
-            let mut lazy = false;
-            if mounted.contains(&root.mountpoint) {
-                match unmount_impl(&root.mountpoint) {
-                    Ok(l) => lazy = l,
-                    Err(m) => {
-                        failed.push(root.mountpoint.clone());
-                        first_err.get_or_insert(SessionError::new(
-                            ErrorCode::Io,
-                            format!("cannot unmount {}: {m}", root.mountpoint.display()),
-                            Some(root.mountpoint.clone()),
-                        ));
-                    }
-                }
-            }
+            let unmounted = match state::owned_mount(&root.mountpoint, Some(state::mount_source()))
+            {
+                Owned::Yes => unmount_impl(&root.mountpoint),
+                Owned::No => Ok(false),
+                Owned::Covered => Err(state::COVERED.to_string()),
+            };
+            let lazy = unmounted.unwrap_or_else(|m| {
+                failed.push(root.mountpoint.clone());
+                first_err.get_or_insert(SessionError::new(
+                    ErrorCode::Io,
+                    format!("cannot unmount {}: {m}", root.mountpoint.display()),
+                    Some(root.mountpoint.clone()),
+                ));
+                false
+            });
             if let Some(bg) = root.bg {
                 // After a lazy unmount the filesystem lives on until the last user leaves.
                 join_within(
@@ -317,7 +323,7 @@ fn mount_root(
 
     let mut config = fuser::Config::default();
     config.mount_options = vec![
-        fuser::MountOption::FSName("mo2-vfs".to_string()),
+        fuser::MountOption::FSName(state::mount_source().to_string()),
         fuser::MountOption::Subtype("mo2-vfs".to_string()),
         fuser::MountOption::DefaultPermissions,
     ];
@@ -643,7 +649,10 @@ fn join_within(bg: BackgroundSession, limit: Duration) {
     let spawned = std::thread::Builder::new()
         .name("mo2-vfs-join".into())
         .spawn(move || {
-            let _ = tx.send(bg.join());
+            // Never unmounts a newer mount at the same path: by the time the thread ends, the
+            // connection is gone, and fuser then leaves the path alone.
+            let ended = bg.join();
+            let _ = tx.send(ended);
         });
     if spawned.is_err() {
         return;

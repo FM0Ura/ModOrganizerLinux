@@ -20,7 +20,7 @@ class SubnauticaBelowZeroGame(game_subnautica.SubnauticaGame):
     )
 
     _game_extra_save_paths = [
-        r"%USERPROFILE%\Appdata\LocalLow\Unknown Worlds"
+        r"%USERPROFILE%\AppData\LocalLow\Unknown Worlds"
         r"\Subnautica Below Zero\SubnauticaZero\SavedGames"
     ]
 

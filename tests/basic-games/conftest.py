@@ -27,6 +27,9 @@ GAMES = {
     "3489700": ("StellarBlade", "SB/Binaries/Win64/SB-Win64-Shipping.exe", True),
     # Remastered: only the DX12 build
     "292030": ("The Witcher 3", "bin/x64_dx12/witcher3.exe", True),
+    "2623190": ("Oblivion Remastered", "OblivionRemastered.exe", True),
+    "264710": ("Subnautica", "Subnautica.exe", True),
+    "1250410": ("MicrosoftFlightSimulator", "FlightSimulator.exe", True),
 }
 
 

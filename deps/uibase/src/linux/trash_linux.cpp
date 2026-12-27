@@ -1,4 +1,4 @@
-// Home trash, see trash_linux.h.
+// Home trash and the trash of other file systems, see trash_linux.h.
 
 #include "trash_linux.h"
 
@@ -97,6 +97,53 @@ namespace
     errno = e;
   }
 
+  // the top directory of the file system of `directory`: its highest parent on the same
+  // device; the path is resolved, without symbolic links
+  std::optional<QString> topDirectory(const QString& directory)
+  {
+    const QString resolved = QFileInfo(directory).canonicalFilePath();
+    struct stat st;
+    if (resolved.isEmpty() ||
+        ::stat(QFile::encodeName(resolved).constData(), &st) != 0) {
+      return std::nullopt;
+    }
+
+    QString top = resolved;
+    for (;;) {
+      const QString parent = QFileInfo(top).absolutePath();
+      struct stat parentStat;
+      if (parent == top ||
+          ::stat(QFile::encodeName(parent).constData(), &parentStat) != 0 ||
+          parentStat.st_dev != st.st_dev) {
+        return top;
+      }
+
+      top = parent;
+    }
+  }
+
+  // creates the trash of a file system if it is missing; it must be a directory of the
+  // user, not a symbolic link: the top directory may be writable by others
+  bool makeOwnTrash(const QString& trash)
+  {
+    const QByteArray native = QFile::encodeName(trash);
+    if (::mkdir(native.constData(), 0700) != 0 && errno != EEXIST) {
+      return false;
+    }
+
+    struct stat st;
+    if (::lstat(native.constData(), &st) != 0) {
+      return false;
+    }
+
+    if (!S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
+      errno = EACCES;
+      return false;
+    }
+
+    return true;
+  }
+
 }  // namespace
 
 bool moveToTrash(const QString& path)
@@ -116,14 +163,33 @@ bool moveToTrash(const QString& path)
     return false;
   }
 
-  const QString trash = dataHome() + "/Trash";
+  QString trash         = dataHome() + "/Trash";
+  QByteArray storedPath = native;
 
-  // rename() only works on the same file system; never fall back to a permanent
-  // deletion
+  // rename() only works on the same file system: a file on another one goes to the
+  // trash there; never fall back to a permanent deletion
   const auto trashDevice = deviceOf(trash);
   if (!trashDevice || *trashDevice != st.st_dev) {
-    errno = EXDEV;
-    return false;
+    const QString directory = QFileInfo(absolute).absolutePath();
+    const auto top          = topDirectory(directory);
+    if (!top || deviceOf(directory) != st.st_dev) {
+      // `path` is itself the top directory of a file system
+      errno = EXDEV;
+      return false;
+    }
+
+    trash = QDir(*top).filePath(".Trash-" + QString::number(::getuid()));
+    if (!makeOwnTrash(trash)) {
+      return false;
+    }
+
+    // relative to the top directory, so that it is right wherever it is mounted
+    storedPath = QFile::encodeName(QDir(*top).relativeFilePath(
+                     QFileInfo(directory).canonicalFilePath() + "/")) +
+                 "/" + name;
+    if (storedPath.startsWith("./")) {
+      storedPath.remove(0, 2);
+    }
   }
 
   if (!makeDirectories(trash + "/files") || !makeDirectories(trash + "/info")) {
@@ -134,7 +200,7 @@ bool moveToTrash(const QString& path)
   const QByteArray info  = QFile::encodeName(trash + "/info/");
 
   const QByteArray content =
-      "[Trash Info]\nPath=" + native.toPercentEncoding("/") + "\nDeletionDate=" +
+      "[Trash Info]\nPath=" + storedPath.toPercentEncoding("/") + "\nDeletionDate=" +
       QDateTime::currentDateTime().toString("yyyy-MM-ddTHH:mm:ss").toUtf8() + "\n";
 
   for (int i = 1; i <= MaxCollisions; ++i) {

@@ -17,15 +17,15 @@ package-mode = false
 psutil = "^7.2.2"
 vdf = "^3.4"
 lzokay = "^2.1.0"
-pyqt6 = "6.11.0"
+pyqt6 = "6.12.1"
 pyyaml = "^6.0.3"
 
 [tool.poetry.group.dev.dependencies]
 mobase-stubs = "^2.5.2"
-pyright = "^1.1.409"
-ruff = "^0.15.14"
-types-psutil = "^7.2.2.20260518"
-poethepoet = "^0.46.0"
+pyright = "^1.1.414"
+ruff = "^0.17.5"
+types-psutil = "^7.2.2.20261111"
+poethepoet = "^0.49.0"
 
 [build-system]
 requires = ["poetry-core (>=2.0)"]
@@ -44,8 +44,12 @@ lint.ignore_fail = "return_non_zero"
 [tool.ruff]
 extend-exclude = ["typings"]
 
+[tool.ruff.format]
+exclude = ["*.md"]
+
 [tool.ruff.lint]
-extend-select = ["B", "Q", "I"]
+# all of them written out: the default rules change between the versions of ruff
+select = ["E4", "E7", "E9", "F", "B", "Q", "I"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["PyQt6.QtCore.QModelIndex"]

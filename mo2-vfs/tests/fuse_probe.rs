@@ -60,7 +60,14 @@ impl Filesystem for Probe {
         }
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+    fn open(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _flags: OpenFlags,
+        _kill_suid_gid: bool,
+        reply: ReplyOpen,
+    ) {
         if u64::from(ino) == 2 {
             reply.opened(FileHandle(0), FopenFlags::empty());
         } else {

@@ -53,6 +53,49 @@ namespace
 
     return paths.join(':');
   }
+
+  // the name of a DLL as Wine compares it: lowercase, no * and no .dll
+  QString dllName(QString name)
+  {
+    name = name.trimmed().toLower();
+    if (name.startsWith('*')) {
+      name.remove(0, 1);
+    }
+    return name.endsWith(".dll") ? name.chopped(4) : name;
+  }
+
+  // USVFS injects the forced libraries, which are proxy DLLs (version.dll, winhttp.dll)
+  // that mods put next to the game; Wine loads its own DLL of that name unless
+  // WINEDLLOVERRIDES asks for the native one first. The DLLs already in `overrides` are
+  // left as they are.
+  QString withForcedLibraries(QString overrides, const QStringList& libraries)
+  {
+    QStringList known;
+    for (const auto& entry : overrides.split(';', Qt::SkipEmptyParts)) {
+      for (const auto& name : entry.section('=', 0, 0).split(',')) {
+        known.append(dllName(name));
+      }
+    }
+
+    static const QRegularExpression valid(R"(^[^/\\:;,=*]+\.dll$)",
+                                          QRegularExpression::CaseInsensitiveOption);
+    for (const auto& library : libraries) {
+      if (!valid.match(library).hasMatch()) {
+        log::debug("the forced library '{}' is ignored: it is not the name of a DLL",
+                   library);
+        continue;
+      }
+      const auto name = dllName(library);
+      if (!known.contains(name)) {
+        known.append(name);
+        if (!overrides.isEmpty() && !overrides.endsWith(';')) {
+          overrides += ';';
+        }
+        overrides += name + "=n,b";
+      }
+    }
+    return overrides;
+  }
 }  // namespace
 
 bool isWindowsProgram(const QFileInfo& file)
@@ -193,12 +236,30 @@ VfsSpawnRequest makeLaunch(const LaunchParameters& p)
       own.append(e);
     }
   }
+  const auto host = QProcessEnvironment::systemEnvironment();
+  if (!p.forcedLibraries.isEmpty()) {
+    const QString prefix = "WINEDLLOVERRIDES=";
+    const auto set       = std::find_if(own.begin(), own.end(), [&](const QString& e) {
+      return e.startsWith(prefix);
+    });
+    const auto old =
+        set != own.end() ? set->mid(prefix.size()) : host.value("WINEDLLOVERRIDES");
+    const auto overrides = withForcedLibraries(old, p.forcedLibraries);
+    if (overrides != old) {
+      log::debug("forced libraries: {}{}", prefix, overrides);
+      if (set != own.end()) {
+        *set = prefix + overrides;
+      } else {
+        own.append(prefix + overrides);
+      }
+    }
+  }
+
   // a .NET installed on Linux sets DOTNET_ROOT to a Linux path, which the apphost of a
   // .NET program follows in Wine instead of looking in the prefix (hostfxr.dll not
   // found, exit code 0x80008083); the helper cannot unset a variable, but an empty
   // one counts as unset, unless the executable sets its own
   QStringList cleared;
-  const auto host = QProcessEnvironment::systemEnvironment();
   for (const auto& name : host.keys()) {
     const bool setByExecutable =
         std::any_of(own.begin(), own.end(), [&](const QString& e) {

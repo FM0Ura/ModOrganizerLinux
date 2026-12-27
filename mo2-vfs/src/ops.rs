@@ -5,12 +5,12 @@
 //! copy to the create layer. In a root with only file mappings the original layer is the
 //! create layer (`Layer::protected`).
 
-use crate::layer::{LayerId, Layers};
-use crate::name::fold;
+use crate::layer::{Layer, LayerId, Layers};
+use crate::name::{fold, fold_path};
 use crate::tree::{Kind, Node, NodeId, Origin, TMP_PREFIX, Tree};
 use rustix::fs::FileType;
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, Timestamps, fchmod, futimens};
-use rustix::fs::{fstat, mkdirat, openat, renameat, statat, unlinkat};
+use rustix::fs::{Dir, fstat, mkdirat, openat, renameat, statat, unlinkat};
 use rustix::io::Errno;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -64,6 +64,24 @@ pub fn create_layer_for(_tree: &Tree, layers: &Layers, vpath: &Path) -> Option<L
         .rev()
         .find(|l| l.create && l.file.is_none() && under_target(layers, l.id, vpath))
         .map(|l| l.id)
+}
+
+/// The file mapping that takes a file created at `vpath`, where the tree has none: a program
+/// that saves by deleting the mapped file (the profile's plugins.txt) and writing it again
+/// must reach the mapped file, as in USVFS. A create layer above the mapping keeps its files,
+/// unless the mapped file itself is what was deleted.
+fn vacated_file_mapping<'a>(tree: &Tree, layers: &'a Layers, vpath: &Path) -> Option<&'a Layer> {
+    let key = fold_path(vpath);
+    let layer = layers
+        .list
+        .iter()
+        .rev()
+        .find(|l| l.file.is_some() && fold_path(&l.target) == key)?;
+    let file = layer.file.as_deref()?;
+    let on_top = create_layer_for(tree, layers, vpath).is_none_or(|c| c < layer.id);
+    let deleted =
+        || statat(&layer.dir, file, AtFlags::SYMLINK_NOFOLLOW).err() == Some(Errno::NOENT);
+    (on_top || deleted()).then_some(layer)
 }
 
 /// Real directory (relative to the layer fd) that corresponds to the virtual directory
@@ -133,13 +151,8 @@ pub fn open(layers: &Layers, node: &Node, flags: OFlags) -> Result<OwnedFd, Errn
     )
 }
 
-/// Validation shared by create and mkdir: returns the create layer and the real directory.
-fn prepare_create(
-    tree: &Tree,
-    layers: &Layers,
-    parent: NodeId,
-    name: &OsStr,
-) -> Result<(LayerId, PathBuf), Errno> {
+/// Validation shared by create and mkdir: `name` can be added to `parent`.
+fn check_vacant(tree: &Tree, parent: NodeId, name: &OsStr) -> Result<(), Errno> {
     valid_name(name)?;
     if tree.node(parent).kind != Kind::Dir {
         return Err(Errno::NOTDIR);
@@ -147,6 +160,16 @@ fn prepare_create(
     if tree.child(parent, name).is_some() {
         return Err(Errno::EXIST);
     }
+    Ok(())
+}
+
+/// The create layer for a new entry and the real directory (made if missing) in it.
+fn prepare_create(
+    tree: &Tree,
+    layers: &Layers,
+    parent: NodeId,
+    name: &OsStr,
+) -> Result<(LayerId, PathBuf), Errno> {
     let vpath = tree.path_of(parent).join(name);
     let layer = create_layer_for(tree, layers, &vpath).ok_or_else(|| {
         tracing::warn!(path = %vpath.display(), "no create layer covers this path");
@@ -154,7 +177,38 @@ fn prepare_create(
     })?;
     let rel_dir = real_dir_rel(tree, layers, layer, parent).ok_or(Errno::ROFS)?;
     ensure_parents(layers, layer, &rel_dir)?;
+    if tree.hides(&layers.list[layer], &vpath) {
+        remove_hidden_files(&layers.list[layer], &rel_dir, name)?;
+    }
     Ok((layer, rel_dir))
+}
+
+/// Deletes the files of `layer` that a new entry `name` takes the place of, in any spelling. A
+/// rename over a name of several layers, or a deletion, only hides them: they would refuse the
+/// new entry, or come back beside it on the next rebuild. Directories stay (see `mkdir`).
+fn remove_hidden_files(layer: &Layer, rel_dir: &Path, name: &OsStr) -> Result<(), Errno> {
+    if layer.protected() {
+        return Ok(());
+    }
+    let key = fold(name);
+    let path = match rel_dir.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => rel_dir,
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let dir = openat(&layer.dir, path, flags, Mode::empty())?;
+    for entry in Dir::read_from(&dir)? {
+        let entry = entry?;
+        let found = OsStr::from_bytes(entry.file_name().to_bytes());
+        if fold(found) != key {
+            continue;
+        }
+        match unlinkat(&dir, found, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT | Errno::ISDIR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 pub fn create_file(
@@ -165,12 +219,24 @@ pub fn create_file(
     mode: Mode,
     flags: OFlags,
 ) -> Result<(NodeId, OwnedFd), Errno> {
-    let (layer, rel_dir) = prepare_create(tree, layers, parent, name)?;
-    let rel = rel_dir.join(name);
+    check_vacant(tree, parent, name)?;
+    let vpath = tree.path_of(parent).join(name);
+    let (layer, rel, disposition) = match vacated_file_mapping(tree, layers, &vpath) {
+        // Not exclusive: the source may have been written again outside the mount.
+        Some(l) => (
+            l.id,
+            PathBuf::from(l.file.as_deref().unwrap_or_default()),
+            OFlags::TRUNC,
+        ),
+        None => {
+            let (layer, rel_dir) = prepare_create(tree, layers, parent, name)?;
+            (layer, rel_dir.join(name), OFlags::EXCL)
+        }
+    };
     let fd = openat(
         &layers.list[layer].dir,
         &rel,
-        flags | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        flags | OFlags::CREATE | disposition | OFlags::CLOEXEC,
         mode,
     )?;
     let node = Node {
@@ -181,7 +247,7 @@ pub fn create_file(
         dir_origins: Vec::new(),
         children: BTreeMap::new(),
     };
-    Ok((tree.insert(parent, node), fd))
+    Ok((tree.insert(parent, node, layers), fd))
 }
 
 pub fn mkdir(
@@ -191,6 +257,7 @@ pub fn mkdir(
     name: &OsStr,
     mode: Mode,
 ) -> Result<NodeId, Errno> {
+    check_vacant(tree, parent, name)?;
     let (layer, rel_dir) = prepare_create(tree, layers, parent, name)?;
     let rel = rel_dir.join(name);
     let dir = &layers.list[layer].dir;
@@ -214,7 +281,7 @@ pub fn mkdir(
         dir_origins: vec![origin],
         children: BTreeMap::new(),
     };
-    Ok(tree.insert(parent, node))
+    Ok(tree.insert(parent, node, layers))
 }
 
 pub fn unlink(tree: &mut Tree, layers: &Layers, parent: NodeId, name: &OsStr) -> Result<(), Errno> {
@@ -234,7 +301,7 @@ pub fn unlink(tree: &mut Tree, layers: &Layers, parent: NodeId, name: &OsStr) ->
     }
     let vpath = tree.path_of(id);
     tree.remove(id);
-    tree.whiteout_path(&vpath);
+    tree.whiteout_path(&vpath, layers);
     Ok(())
 }
 
@@ -281,7 +348,7 @@ pub fn rmdir(tree: &mut Tree, layers: &Layers, parent: NodeId, name: &OsStr) -> 
     remove_real_dirs(tree, layers, id, None)?;
     let vpath = tree.path_of(id);
     tree.remove(id);
-    tree.whiteout_path(&vpath);
+    tree.whiteout_path(&vpath, layers);
     Ok(())
 }
 
@@ -461,6 +528,14 @@ pub fn rename(
     }
 
     let new_vpath = tree.path_of(new_parent).join(new_name);
+    // The same when the mapped file was deleted first: the copy then creates it again.
+    if src_kind == Kind::File
+        && !same
+        && dest.is_none()
+        && vacated_file_mapping(tree, layers, &new_vpath).is_some()
+    {
+        return Err(Errno::XDEV);
+    }
     let old_vpath = tree.path_of(src);
     let src_origin = tree.node(src).origin.clone();
     let src_layer = layers.list.get(src_origin.layer).ok_or(Errno::IO)?;
@@ -562,8 +637,11 @@ pub fn rename(
         // Entries of the replaced node in other layers must stay hidden after a rebuild.
         record_replaced(tree, layers, d, &new_vpath, dest_layer);
     }
-    tree.whiteout_path(&old_vpath);
-    tree.move_node(src, new_parent, new_name);
+    tree.whiteout_path(&old_vpath, layers);
+    tree.move_node(src, new_parent, new_name, layers);
+    // Not only the entry that was shown: every layer above could have one, also when the name
+    // was deleted before.
+    tree.whiteout_above(&new_vpath, layers, dest_layer);
     Ok(())
 }
 
@@ -585,7 +663,7 @@ fn record_replaced(tree: &mut Tree, layers: &Layers, id: NodeId, vpath: &Path, k
         if l != keep
             && let Some(layer) = layers.list.get(l)
         {
-            tree.whiteout_origin(&layer.source, vpath);
+            tree.whiteout_origin(layer, vpath);
         }
     }
     for (c, p) in children {
@@ -623,6 +701,7 @@ mod tests {
     use super::*;
     use crate::layer::{Skip, open_layers};
     use crate::mapping::{LayerSpec, RootSpec};
+    use crate::tree::Whiteouts;
     use tempfile::TempDir;
 
     struct Fx {
@@ -686,6 +765,16 @@ mod tests {
         /// What a rebuild (tree update) produces from the current whiteouts.
         fn rebuild(&self) -> Tree {
             Tree::build_with(&self.layers, &Skip::default(), self.tree.whiteouts())
+        }
+        /// Whether the entry of `layer` at `vpath` is hidden on rebuilds.
+        fn hides(&self, layer: LayerId, vpath: &str) -> bool {
+            let (w, key) = (
+                self.tree.whiteouts(),
+                crate::name::fold_path(Path::new(vpath)),
+            );
+            let place = self.layers.list[layer].place();
+            w.paths.get(&key).is_some_and(|p| p.contains(&place))
+                || w.origins.contains(&(place, key))
         }
         fn layer_of(&self, vpath: &str) -> LayerId {
             self.tree.node(self.id(vpath)).origin.layer
@@ -985,7 +1074,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("Textures/rock.dds")))
+                .contains_key(&crate::name::fold_path(Path::new("Textures/rock.dds")))
         );
     }
 
@@ -1042,7 +1131,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("textures")))
+                .contains_key(&crate::name::fold_path(Path::new("textures")))
         );
     }
 
@@ -1114,7 +1203,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("a.txt")))
+                .contains_key(&crate::name::fold_path(Path::new("a.txt")))
         );
         assert_eq!(fx.tree.node(id).parent, fx.tree.root());
     }
@@ -1204,7 +1293,7 @@ mod tests {
             fx.tree
                 .whiteouts()
                 .paths
-                .contains(&crate::name::fold_path(Path::new("skyrim.esm")))
+                .contains_key(&crate::name::fold_path(Path::new("skyrim.esm")))
         );
         let leftovers: Vec<_> = std::fs::read_dir(fx.p("overwrite"))
             .unwrap()
@@ -1336,6 +1425,89 @@ mod tests {
     }
 
     #[test]
+    fn recreating_a_deleted_file_mapping_writes_the_mapped_file() {
+        let mut fx = file_only_fixture(&[], &[("prof/plugins.txt", "plugins.txt")]);
+        fx.unlink("", "plugins.txt").unwrap();
+        assert!(!fx.p("prof/plugins.txt").exists());
+        // another spelling: the mapped file keeps its own name
+        fx.create("", "Plugins.TXT").unwrap();
+        assert!(fx.p("prof/plugins.txt").is_file());
+        assert!(!fx.p("prof/Plugins.TXT").exists());
+        assert!(!fx.p("orig/Plugins.TXT").exists());
+        assert_eq!(fx.layer_of("plugins.txt"), 1);
+        let t = fx.rebuild();
+        assert_eq!(
+            t.node(t.lookup(Path::new("plugins.txt")).unwrap())
+                .origin
+                .layer,
+            1
+        );
+        // and again
+        fx.unlink("", "plugins.txt").unwrap();
+        fx.create("", "plugins.txt").unwrap();
+        assert!(fx.p("prof/plugins.txt").is_file());
+        assert!(!fx.p("orig/plugins.txt").exists());
+    }
+
+    #[test]
+    fn recreating_a_file_mapping_replaces_a_source_written_meanwhile() {
+        let mut fx = file_only_fixture(&[], &[("prof/plugins.txt", "plugins.txt")]);
+        fx.unlink("", "plugins.txt").unwrap();
+        write(&fx.p("prof"), "plugins.txt", "written outside the mount");
+        fx.create("", "plugins.txt").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(fx.p("prof/plugins.txt")).unwrap(),
+            ""
+        );
+        assert!(!fx.p("orig/plugins.txt").exists());
+    }
+
+    #[test]
+    fn rename_onto_a_deleted_file_mapping_is_exdev() {
+        let mut fx = file_only_fixture(&["new.tmp"], &[("prof/plugins.txt", "plugins.txt")]);
+        fx.unlink("", "plugins.txt").unwrap();
+        assert_eq!(
+            fx.rename("", "new.tmp", "", "Plugins.txt").err(),
+            Some(Errno::XDEV)
+        );
+        assert!(fx.p("orig/new.tmp").exists());
+        assert!(!fx.p("orig/Plugins.txt").exists());
+    }
+
+    /// A create layer above the mapping: the mapping only gets the file back when it was the
+    /// mapped file that was deleted.
+    #[test]
+    fn recreating_under_a_create_layer_keeps_an_untouched_mapped_file() {
+        let build = |ov: &str| {
+            let tmp = TempDir::new().unwrap();
+            std::fs::create_dir_all(tmp.path().join("orig")).unwrap();
+            write(tmp.path(), "extra/custom.ini", "c");
+            write(tmp.path(), ov, "n");
+            let specs = vec![
+                spec(tmp.path().join("extra/custom.ini"), "x.ini", false, false),
+                spec(tmp.path().join("ov"), "", true, true),
+            ];
+            assemble(tmp, specs)
+        };
+        // overwrite wins: deleting and creating stays there
+        let mut fx = build("ov/x.ini");
+        fx.unlink("", "x.ini").unwrap();
+        fx.create("", "x.ini").unwrap();
+        assert!(fx.p("ov/x.ini").is_file());
+        assert_eq!(
+            std::fs::read_to_string(fx.p("extra/custom.ini")).unwrap(),
+            "c"
+        );
+        // the mapping wins: the mapped file comes back
+        let mut fx = build("ov/other");
+        fx.unlink("", "x.ini").unwrap();
+        assert!(!fx.p("extra/custom.ini").exists());
+        fx.create("", "x.ini").unwrap();
+        assert!(fx.p("extra/custom.ini").is_file());
+        assert!(!fx.p("ov/x.ini").exists());
+    }
+
+    #[test]
     fn rename_multi_layer_dir_or_original_dir_is_exdev() {
         let mut fx = std_fixture();
         // textures: orig + A + B
@@ -1433,7 +1605,7 @@ mod tests {
         fx.rename("", "f.txt", "", "F.TXT").unwrap();
         assert!(fx.p("A/F.TXT").exists());
         assert_eq!(fx.tree.node(fx.id("f.txt")).name, "F.TXT");
-        assert!(fx.tree.whiteouts().paths.is_empty());
+        assert!(!fx.hides(1, "f.txt"));
         let t = fx.rebuild();
         let n = t.node(t.lookup(Path::new("f.txt")).unwrap());
         assert_eq!(
@@ -1505,18 +1677,108 @@ mod tests {
         assert_eq!(t.whiteouts(), fx.tree.whiteouts());
     }
 
+    /// A hot update can bring a mod that was not mounted when a name was hidden: its files
+    /// are news, only what was there at that moment stays hidden.
+    #[test]
+    fn mod_mounted_later_shows_a_name_that_was_hidden_before() {
+        let mut fx = std_fixture();
+        fx.rename("", "a.txt", "", "moved.txt").unwrap();
+        fx.unlink("textures", "rock.dds").unwrap();
+        fx.unlink("meshes", "tree.nif").unwrap();
+        fx.rmdir("", "meshes").unwrap();
+        for f in ["a.txt", "textures/rock.dds", "meshes/new.nif"] {
+            write(&fx.p("C"), f, "C");
+        }
+        let layers = |fx: &Fx, dirs: &[&str]| {
+            open_layers(&RootSpec {
+                mountpoint: fx.p("orig"),
+                layers: dirs
+                    .iter()
+                    .map(|d| spec(fx.p(d), "", true, *d == "overwrite"))
+                    .collect(),
+            })
+            .unwrap()
+        };
+        fn build(l: &Layers, w: &Whiteouts) -> Tree {
+            Tree::build_with(l, &Skip::default(), w)
+        }
+
+        // C has the lowest priority: what hides the others must not hide it
+        let with_c = layers(&fx, &["C", "A", "B", "overwrite"]);
+        let mut t = build(&with_c, fx.tree.whiteouts());
+        for f in ["a.txt", "textures/rock.dds", "meshes/new.nif"] {
+            let id = t.lookup(Path::new(f)).unwrap_or_else(|| panic!("{f}"));
+            assert_eq!(t.node(id).origin.layer, 1, "{f} comes from C");
+        }
+        assert!(t.lookup(Path::new("meshes/tree.nif")).is_none());
+
+        // without C, they are hidden again
+        let without_c = layers(&fx, &["A", "B", "overwrite"]);
+        let u = build(&without_c, t.whiteouts());
+        for f in ["a.txt", "textures/rock.dds", "meshes"] {
+            assert!(u.lookup(Path::new(f)).is_none(), "{f}");
+        }
+
+        // hidden again with C mounted: C's too, and still A's and B's
+        let parent = t.lookup(Path::new("textures")).unwrap();
+        unlink(&mut t, &with_c, parent, OsStr::new("rock.dds")).unwrap();
+        write(&fx.p("C"), "textures/rock.dds", "C");
+        let v = build(&with_c, t.whiteouts());
+        assert!(v.lookup(Path::new("textures/rock.dds")).is_none());
+        let v = build(&without_c, t.whiteouts());
+        assert!(v.lookup(Path::new("textures/rock.dds")).is_none());
+    }
+
+    /// One source mapped to two destinations: what is hidden at one says nothing about the
+    /// other.
+    #[test]
+    fn whiteouts_tell_the_destinations_of_a_source_apart() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join("orig")).unwrap();
+        for f in ["S/f.txt", "S/sub/x.txt", "S/x.txt", "N/f.txt", "A/t.txt"] {
+            write(tmp.path(), f, f);
+        }
+        let layers = |tmp: &TempDir, maps: &[(&str, &str)]| {
+            open_layers(&RootSpec {
+                mountpoint: tmp.path().join("orig"),
+                layers: maps
+                    .iter()
+                    .map(|(d, t)| spec(tmp.path().join(d), t, true, false))
+                    .collect(),
+            })
+            .unwrap()
+        };
+
+        // b/f.txt is hidden while S is only mounted in a/
+        let mut fx = assemble(tmp, vec![]);
+        fx.layers = layers(&fx.tmp, &[("S", "a"), ("N", "b")]);
+        fx.tree = Tree::build(&fx.layers, &Skip::default());
+        fx.unlink("b", "f.txt").unwrap();
+        fx.layers = layers(&fx.tmp, &[("S", "a"), ("N", "b"), ("S", "b")]);
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("b/f.txt"), "S arrived in b/ later");
+        assert_eq!(fx.layer_of("b/f.txt"), 3);
+        assert!(!fx.gone("a/f.txt"));
+
+        // sub/x.txt is S/x.txt over S/sub/x.txt; only the first is replaced
+        fx.layers = layers(&fx.tmp, &[("S", ""), ("A", ""), ("S", "sub")]);
+        fx.tree = Tree::build(&fx.layers, &Skip::default());
+        fx.rename("", "t.txt", "sub", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("sub/x.txt"), 2);
+        fx.layers = layers(&fx.tmp, &[("S", ""), ("S", "sub")]);
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("sub/x.txt"), "without A, the one below it");
+        assert_eq!(fx.layer_of("sub/x.txt"), 1);
+    }
+
     #[test]
     fn rename_over_higher_layer_file_stays_winning_after_rebuild() {
         let mut fx = std_fixture();
         fx.rename("", "a.txt", "", "b.txt").unwrap();
         assert!(fx.p("B/b.txt").is_file(), "the replaced file is untouched");
         assert!(!fx.tree.whiteouts().origins.is_empty());
-        assert!(
-            !fx.tree
-                .whiteouts()
-                .paths
-                .contains(&crate::name::fold_path(Path::new("b.txt")))
-        );
+        assert!(!fx.hides(1, "b.txt"));
         let t = fx.rebuild();
         let n = t.node(t.lookup(Path::new("b.txt")).unwrap());
         assert_eq!(n.origin.layer, 1, "A wins, B's entry stays hidden");
@@ -1531,6 +1793,74 @@ mod tests {
                 .layer,
             2
         );
+    }
+
+    /// The replaced name is in two layers above the one of the moved file: hiding only the
+    /// one that was shown would bring the other back.
+    #[test]
+    fn rename_over_a_name_of_several_higher_layers_stays_winning_after_rebuild() {
+        let layers: &[(&str, &[&str])] = &[
+            ("orig", &[]),
+            ("A", &["a.txt", "src/f.txt"]),
+            ("B", &["x.txt", "B.txt", "dst/keep.mohidden"]),
+            ("C", &["X.txt", "dst/keep.mohidden"]),
+            ("o", &[]),
+        ];
+        let mut fx = fixture(layers, true);
+        fx.rename("", "a.txt", "", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("x.txt"), 1);
+        // and once more, from a layer in between
+        fx.rename("", "B.txt", "", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("x.txt"), 2);
+        assert!(fx.p("C/X.txt").is_file(), "C's file is untouched");
+        // deleting the result does not bring any of them back
+        fx.unlink("", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert!(fx.gone("x.txt"));
+    }
+
+    /// A layer whose directory was hidden by a rename gets a new one at that name.
+    #[test]
+    fn a_new_dir_in_a_layer_hidden_by_a_rename_is_shown_after_rebuild() {
+        let layers: &[(&str, &[&str])] = &[
+            ("orig", &[]),
+            ("A", &["src/f.txt"]),
+            ("o", &["dst/keep.mohidden"]),
+        ];
+        let mut fx = fixture(layers, true);
+        let skip = Skip::new(&[".mohidden".to_string()], &[]);
+        fx.tree = Tree::build(&fx.layers, &skip);
+        fx.rename("", "src", "", "dst").unwrap();
+        fx.rename("", "dst", "", "moved").unwrap();
+        let root = fx.id("");
+        let mode = Mode::from_raw_mode(0o755);
+        mkdir(&mut fx.tree, &fx.layers, root, OsStr::new("dst"), mode).unwrap();
+        fx.create("dst", "new.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("dst/new.txt"));
+    }
+
+    /// The same when the name was deleted first, so there is nothing to replace.
+    #[test]
+    fn rename_to_a_deleted_name_of_higher_layers_stays_winning_after_rebuild() {
+        let layers: &[(&str, &[&str])] = &[
+            ("orig", &[]),
+            ("A", &["a.txt", "src/f.txt"]),
+            ("B", &["x.txt", "dst/f.txt"]),
+            ("C", &["x.txt"]),
+            ("o", &[]),
+        ];
+        let mut fx = fixture(layers, true);
+        fx.unlink("", "x.txt").unwrap();
+        fx.rename("", "a.txt", "", "x.txt").unwrap();
+        fx.unlink("dst", "f.txt").unwrap();
+        fx.rmdir("", "dst").unwrap();
+        fx.rename("", "src", "", "dst").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("x.txt"), 1);
+        assert_eq!(fx.layer_of("dst/f.txt"), 1);
     }
 
     #[test]
@@ -1664,6 +1994,58 @@ mod tests {
             Some(Errno::INVAL)
         );
         assert!(!fx.p("x").exists());
+    }
+
+    /// A rename left the create layer's own file on disk, hidden: it was replaced, so it is
+    /// not in the way of a new file or directory, however it is spelled.
+    #[test]
+    fn a_replaced_file_of_the_create_layer_is_not_in_the_way() {
+        for hidden in ["x.txt", "X.txt"] {
+            let layers: &[(&str, &[&str])] = &[("orig", &[]), ("A", &["a.txt"]), ("o", &[hidden])];
+            let replaced = || {
+                let mut fx = fixture(layers, true);
+                fx.rename("", "a.txt", "", "x.txt").unwrap();
+                assert!(fx.p("o").join(hidden).is_file());
+                fx.unlink("", "x.txt").unwrap();
+                fx
+            };
+            let mut fx = replaced();
+            fx.create("", "x.txt").unwrap();
+            assert_eq!(std::fs::read(fx.p("o/x.txt")).unwrap(), b"");
+            assert_eq!(std::fs::read_dir(fx.p("o")).unwrap().count(), 1);
+            fx.tree = fx.rebuild();
+            assert_eq!(fx.tree.node(fx.id("x.txt")).name, "x.txt");
+
+            let mut fx = replaced();
+            let root = fx.id("");
+            let mode = Mode::from_raw_mode(0o755);
+            mkdir(&mut fx.tree, &fx.layers, root, OsStr::new("x.txt"), mode).unwrap();
+            assert!(fx.p("o/x.txt").is_dir());
+        }
+    }
+
+    /// The replaced file may share its data with another one (a hard link).
+    #[test]
+    fn creating_over_a_replaced_file_keeps_its_hard_links() {
+        let layers: &[(&str, &[&str])] = &[("orig", &[]), ("A", &["a.txt"]), ("o", &["x.txt"])];
+        let mut fx = fixture(layers, true);
+        std::fs::hard_link(fx.p("o/x.txt"), fx.p("backup.txt")).unwrap();
+        fx.rename("", "a.txt", "", "x.txt").unwrap();
+        fx.unlink("", "x.txt").unwrap();
+        fx.create("", "x.txt").unwrap();
+        assert_eq!(std::fs::read(fx.p("backup.txt")).unwrap(), b"o:x.txt");
+    }
+
+    /// Nothing hid this one: it was written outside the mount and must not be lost.
+    #[test]
+    fn create_does_not_replace_a_file_written_outside_the_mount() {
+        let mut fx = std_fixture();
+        write(&fx.p("overwrite"), "new.txt", "outside");
+        assert_eq!(fx.create("", "new.txt").err(), Some(Errno::EXIST));
+        assert_eq!(
+            std::fs::read(fx.p("overwrite/new.txt")).unwrap(),
+            b"outside"
+        );
     }
 
     #[test]

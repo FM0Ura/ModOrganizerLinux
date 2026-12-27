@@ -4,7 +4,9 @@ folders of today)."""
 
 from __future__ import annotations
 
+import re
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import qWarning
@@ -13,6 +15,11 @@ if TYPE_CHECKING:
     from .basic_game import BasicGame
 
 _warned: set[str] = set()
+
+
+def warn(message: str) -> None:
+    """qWarning() for any text: PyQt raises for the characters that are not ASCII."""
+    qWarning(message.encode("ascii", "backslashreplace").decode())
 
 
 def steam_ids(game: BasicGame) -> list[str]:
@@ -39,7 +46,7 @@ def _compat_data(steam_ids: list[str], game_name: str) -> str | None:
             return app["compatData"]
     if game_name not in _warned:
         _warned.add(game_name)
-        qWarning(
+        warn(
             f"{game_name}: no Proton prefix (run the game once from Steam); "
             "using the folders of Linux for its documents and saves"
         )
@@ -54,3 +61,14 @@ def user_profile(steam_ids: list[str], game_name: str) -> str | None:
 def documents(steam_ids: list[str], game_name: str) -> str | None:
     profile = user_profile(steam_ids, game_name)
     return f"{profile}/Documents" if profile else None
+
+
+def linux_path(path: str, steam_ids: list[str], game_name: str) -> str:
+    """The Linux path of a Windows one (D:\\folder) that a game wrote in its prefix; the
+    path as it is if there is no prefix or no such drive."""
+    match = re.match(r"([A-Za-z]):[\\/]*(.*)$", path)
+    compat = _compat_data(steam_ids, game_name) if match else None
+    if match is None or compat is None:
+        return path
+    drive = Path(compat, "pfx/dosdevices", match[1].lower() + ":")
+    return str(drive / match[2].replace("\\", "/")) if drive.exists() else path

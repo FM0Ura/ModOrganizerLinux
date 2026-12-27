@@ -239,7 +239,7 @@ protected:
 //     and a configured executable or arbitrary binary (still used in MO for
 //     shortcuts)
 //
-//   - nxm:// links
+//   - nxm:// and modl:// links
 //   - .mo2list files
 //
 //   - the name of a configured executable or path to binary, followed by
@@ -363,6 +363,7 @@ private:
   po::variables_map m_vm;
   MOShortcut m_shortcut;
   std::optional<QString> m_nxmLink;
+  std::optional<QString> m_modlLink;
   std::optional<QString> m_mo2list;
   std::optional<QString> m_executable;
   QStringList m_untouched;

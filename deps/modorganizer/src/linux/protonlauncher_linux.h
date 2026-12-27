@@ -29,6 +29,7 @@ struct LaunchParameters
   QString proton;            // internal or display name; empty for Steam's choice
   QStringList environment;   // NAME=value of the executable
   QString output;            // file for the output of the program, or empty
+  QStringList forcedLibraries = {};  // the enabled ones, DLL names
 };
 
 // .exe, .bat, .cmd and .com, ignoring case

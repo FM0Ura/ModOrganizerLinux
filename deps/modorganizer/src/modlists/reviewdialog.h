@@ -32,11 +32,14 @@ class ReviewDialog : public QDialog
 
 public:
   // reusable: the sources whose archive is already downloaded (not counted in the
-  // clicks); findings: findExecutableContent() of the package
+  // clicks or the size); findings: findExecutableContent() of the package;
+  // presentExecutables: the executables of the plan the destination already has
   ReviewDialog(const Plan& plan, const std::vector<InstalledMod>& installed,
                Destination destination, bool premium,
                const std::set<SourceRef>& reusable,
-               const std::vector<ExecFinding>& findings, QWidget* parent = nullptr);
+               const std::vector<ExecFinding>& findings,
+               const std::set<std::size_t>& presentExecutables,
+               QWidget* parent = nullptr);
   ~ReviewDialog() override;
 
   // indices into Plan::mods of the checked rows, in the order of the plan

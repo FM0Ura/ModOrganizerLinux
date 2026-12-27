@@ -72,6 +72,37 @@ namespace
     return c.isLetterOrNumber() || c == QLatin1Char('_');
   }
 
+  // the separators of any spelling of a path (Z:\\home\\user, escaped by QSettings)
+  // as a single /
+  QString withSlashes(const QString& text)
+  {
+    QString out;
+    out.reserve(text.size());
+    for (QChar c : text) {
+      if (c == QLatin1Char('\\')) {
+        c = QLatin1Char('/');
+      }
+      if (c != QLatin1Char('/') || !out.endsWith(c)) {
+        out += c;
+      }
+    }
+    return out;
+  }
+
+  // whether line has the path, also at the end of a longer one (abc/home/user)
+  bool containsPath(const QString& line, const QString& path)
+  {
+    const QString text = withSlashes(line);
+    for (qsizetype i = text.indexOf(path, 0, Qt::CaseInsensitive); i >= 0;
+         i           = text.indexOf(path, i + 1, Qt::CaseInsensitive)) {
+      const qsizetype end = i + path.size();
+      if (end >= text.size() || !isWordChar(text[end])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // whole-word, case-insensitive search of needle in line
   bool containsWord(const QString& line, const QString& needle)
   {
@@ -85,8 +116,8 @@ namespace
         return false;
       }
       const qsizetype end = i + needle.size();
-      const bool leftOk  = i == 0 || !isWordChar(line[i - 1]);
-      const bool rightOk = end >= line.size() || !isWordChar(line[end]);
+      const bool leftOk   = i == 0 || !isWordChar(line[i - 1]);
+      const bool rightOk  = end >= line.size() || !isWordChar(line[end]);
       if (leftOk && rightOk) {
         return true;
       }
@@ -122,10 +153,10 @@ QString toMarkers(const QString& text, const PathMarkers& markers)
     bool matched = false;
     for (const auto& c : candidates) {
       // the drive letter of the Wine form is case insensitive, the rest is not
-      const bool ok =
-          c.wine ? (text.mid(i, 2).compare(QLatin1String("Z:"), Qt::CaseInsensitive) == 0 &&
-                    text.mid(i + 2, c.needle.size() - 2) == c.needle.mid(2))
-                 : text.mid(i, c.needle.size()) == c.needle;
+      const bool ok = c.wine ? (text.mid(i, 2).compare(QLatin1String("Z:"),
+                                                       Qt::CaseInsensitive) == 0 &&
+                                text.mid(i + 2, c.needle.size() - 2) == c.needle.mid(2))
+                             : text.mid(i, c.needle.size()) == c.needle;
       if (ok && isLeftBoundary(text, i) && isBoundary(text, i + c.needle.size())) {
         out += c.wine ? QStringLiteral("Z:") + c.marker : c.marker;
         i += c.needle.size();
@@ -159,7 +190,8 @@ QString fromMarkers(const QString& text, const PathMarkers& markers)
         }
       }
     } else if (text.mid(i, 2).compare(QLatin1String("Z:"), Qt::CaseInsensitive) == 0 &&
-               text.size() > i + 2 && text[i + 2] == QLatin1Char('%')) {
+               text.size() > i + 2 && text[i + 2] == QLatin1Char('%') &&
+               isLeftBoundary(text, i)) {
       for (const auto& e : list) {
         if (text.mid(i + 2, e.marker.size()) == e.marker) {
           out += e.wine;
@@ -181,7 +213,7 @@ std::vector<Leak> findLeaks(const QString& file, const QString& text,
 {
   std::vector<Leak> leaks;
   const bool useName = userName.size() >= 3;
-  const QString h    = stripTrailingSlash(home);
+  const QString h    = stripTrailingSlash(withSlashes(home));
 
   const auto lines = text.split(QLatin1Char('\n'));
   for (int n = 0; n < lines.size(); ++n) {
@@ -190,7 +222,7 @@ std::vector<Leak> findLeaks(const QString& file, const QString& text,
       line.chop(1);
     }
     if ((useName && containsWord(line, userName)) ||
-        (!h.isEmpty() && containsWord(line, h))) {
+        (!h.isEmpty() && h != QLatin1String("/") && containsPath(line, h))) {
       QString excerpt = line.trimmed();
       if (excerpt.size() > 200) {
         excerpt = excerpt.left(200) + QStringLiteral("...");

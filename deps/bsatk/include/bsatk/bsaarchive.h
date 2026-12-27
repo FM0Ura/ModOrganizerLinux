@@ -213,6 +213,11 @@ private:
 
   void createFolders(const std::filesystem::path& targetDirectory, Folder::Ptr folder);
 
+  // both throw for a damaged file
+  void readFileData(FileInfo& fileInfo);
+  void extractFileData(const std::filesystem::path& targetDirectory, FileInfo& fileInfo,
+                       bool overwrite);
+
   void readFiles(std::queue<FileInfo>& queue, boost::mutex& mutex,
                  boost::interprocess::interprocess_semaphore& bufferCount,
                  boost::interprocess::interprocess_semaphore& queueFree,

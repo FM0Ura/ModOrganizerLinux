@@ -22,7 +22,7 @@ Cada fase passa por: especificação → plano → implementação com revisão 
 | 4d.1 | Plugins Python — runtime | `plugin_python` (pybind11 + Python 3.14 + PyQt6 do Fedora) + seis plugins (preview_dds, form43_checker, script_extender_plugin_checker, tool_configurator, installer_wizard, fnistool) | Todas as funcionalidades | ✅ Concluída (2026-10-24) |
 | 4d.2 | `basic_games` | Suporte a jogos da comunidade (`basic_games`) sobre o runtime da 4d.1 | Todas as funcionalidades | ✅ Concluída (2026-10-24) |
 | 4e | BSA/BA2 | Criação de BSA/BA2 nativa | Todas as funcionalidades | ✅ Concluída (2026-10-24) |
-| 5 | Distribuição | AppImage, CI de release, documentação de usuário | Instalação em um clique no Bazzite | 🟡 Em andamento (implementação feita; falta o repositório público e o teste manual) |
+| 5 | Distribuição | AppImage, CI de release, documentação de usuário | Instalação em um clique no Bazzite | 🟡 Em andamento (repositório público e releases publicadas até a v2.5.2.5; falta concluir o teste manual) |
 
 ## Fase 1 — Build nativo
 
@@ -127,16 +127,16 @@ Spec: [`docs/superpowers/specs/2026-10-28-modlists-design.md`](docs/superpowers/
 Decisão do usuário: corrigir depois da Fase 5. A queda ao reiniciar no mesmo processo saiu daqui: foi corrigida na Fase 5 (confirmação manual pendente, [checklist](docs/testing/phase5-manual-checklist.md)). Detalhes e diagnóstico em [`STATE.md` → Pendências por fase](STATE.md#pendências-por-fase) ("Testes manuais de 2026-10-24").
 
 - ~~Queda em `TutorialControl::lockUI` (tutorial).~~ Protegida na v2.5.2.5 (`lockUI`/`simulateClick` depois de `finish()`).
-- Helper travado (4c.2, item 3): a interface trava num `statx` dentro do mount.
+- Helper travado (4c.2, item 3): corrigido no **Run** em 2026-12-26; falta repetir o teste manual.
 - Baldur's Gate 3: versão nativa não reconhecida; save com acento no nome não gravado pelo MO2; ordem de carga sem o LSLib.
 - Foco do jogo no KDE Wayland (hoje, uma regra de janela do KWin).
 - ~~Log do `mo2-vfs` cheio de `ioctl` não implementados.~~ Corrigido na v2.5.2.5 (`ENOTTY` sem aviso).
 - Pandora (janela) e BodySlide (prévia preta): diagnosticar.
-- NieR:Automata: reconhecer a estrutura dos mods (proposta ao upstream).
+- ~~NieR:Automata: reconhecer a estrutura dos mods.~~ Feito em 2026-12-27 (branch `fix-games-linux`).
 
 ## Melhorias sem fase definida
 
-- Ícones dos executáveis: ler o ícone do recurso PE do `.exe` (`RT_GROUP_ICON`/`RT_ICON`), como já se lê a versão (`details::readPeVersionInfo`); hoje o `iconForExecutable` do Linux (`uibase`) devolve o ícone genérico `application-x-executable` do tema, e a lista do **Run** mostra o mesmo ícone para todos os programas (teste manual de 2026-10-24).
+- ~~Ícones dos executáveis: ler o ícone do recurso PE do `.exe`~~ Feito na v2.5.2.4 (PR #16).
 
 ## Fora de escopo (por enquanto)
 

@@ -1,9 +1,10 @@
 import os
 import re
+import sys
 
 from PyQt6.QtCore import QDir
 
-from ..basic_game import BasicGame
+from ..basic_game import BasicGame, replace_variables
 
 
 class MSFS2020Game(BasicGame):
@@ -22,13 +23,26 @@ class MSFS2020Game(BasicGame):
 
     def dataDirectory(self) -> QDir:
         # Find and use package path specified in Asobo engine options
-        AppDataPath = os.path.expandvars(r"%APPDATA%\Microsoft Flight Simulator")
+        AppDataPath = replace_variables("%APPDATA%/Microsoft Flight Simulator", self)
         UserCfgPath = os.path.join(AppDataPath, "UserCfg.opt")
         InstalledPackagesPathPattern = re.compile(
-            r'InstalledPackagesPath\s*=\s*"(.*)"', re.IGNORECASE
+            r'InstalledPackagesPath\s*=?\s*"(.*)"', re.IGNORECASE
         )
-        with open(UserCfgPath, newline="") as f:
-            for _, line in enumerate(f):
-                for match in re.finditer(InstalledPackagesPathPattern, line):
-                    return QDir(os.path.join(match.group(), "Community"))
+        try:
+            with open(UserCfgPath, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if match := InstalledPackagesPathPattern.search(line):
+                        return QDir(os.path.join(self._local(match[1]), "Community"))
+        except OSError:
+            # The game has not been run yet
+            pass
         return QDir(os.path.join(AppDataPath, "Packages", "Community"))
+
+    def _local(self, path: str) -> str:
+        if sys.platform == "win32":
+            return path
+        from .. import proton_utils
+
+        return proton_utils.linux_path(
+            path, proton_utils.steam_ids(self), self.gameName()
+        )

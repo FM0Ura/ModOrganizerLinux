@@ -1,8 +1,10 @@
 import json
+import sys
 from pathlib import Path
 
-import mobase
 from PyQt6.QtCore import QDir, qWarning
+
+import mobase
 
 from ..basic_game import BasicGame
 
@@ -256,6 +258,16 @@ class StellarBladeGame(BasicGame, mobase.IPluginFileMapper):
             write_ue4ss_mod_lists(Path(directory.absolutePath()), [])
         except Exception as e:
             qWarning(f"Stellar Blade: could not write the UE4SS mod lists: {e}")
+
+    def executableForcedLoads(self) -> list[mobase.ExecutableForcedLoadSetting]:
+        if sys.platform == "win32":
+            return []
+        # Linux: the DLL of UE4SS, which Wine only loads when told to
+        return [
+            mobase.ExecutableForcedLoadSetting(
+                self.binaryName(), "dwmapi.dll"
+            ).withEnabled(True)
+        ]
 
     def mappings(self) -> list[mobase.Mapping]:
         return [

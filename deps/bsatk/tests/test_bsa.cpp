@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -157,6 +158,73 @@ TEST(Bsa, ExtractsCompressedFile)
   TempDir out;
   ASSERT_EQ(archive.extract(mesh, out.path().string().c_str()), BSA::ERROR_NONE);
   EXPECT_EQ(readFile(out.path() / "c.nif"), readFile(original(kMesh)));
+}
+
+TEST(Bsa, ExtractsOneUncompressedFile)
+{
+  BSA::Archive archive;
+  ASSERT_EQ(archive.read((dataDir() / "skyrimse.bsa").string().c_str(), true),
+            BSA::ERROR_NONE);
+
+  BSA::File::Ptr texture;
+  for (unsigned int i = 0; i < archive.getRoot()->getNumSubFolders(); ++i) {
+    BSA::Folder::Ptr folder = archive.getRoot()->getSubFolder(i);
+    if (folder->getName() == "textures") {
+      texture = folder->getFile(0);
+    }
+  }
+  ASSERT_TRUE(texture);
+  EXPECT_FALSE(archive.compressed(texture));
+
+  TempDir out;
+  ASSERT_EQ(archive.extract(texture, out.path().string().c_str()), BSA::ERROR_NONE);
+  EXPECT_EQ(readFile(out.path() / "a.dds"), readFile(original(kTextureA)));
+}
+
+// a file whose size does not fit its name (a damaged archive) is skipped; the
+// extraction used to wait forever for it
+TEST(Bsa, ExtractAllEndsWhenAFileIsDamaged)
+{
+  TempDir out;
+  std::string bytes = readFile(dataDir() / "skyrimse.bsa");
+  // archive flag: the data of each file starts with its name; make the one of b.dds
+  // longer than the file
+  bytes[13] |= 0x1;
+  const auto data = bytes.find(readFile(original(kTextureB)));
+  ASSERT_NE(data, std::string::npos);
+  bytes[data]                = '\xff';
+  const fs::path archivePath = out.path() / "damaged.bsa";
+  std::ofstream(archivePath, std::ios::binary) << bytes;
+
+  BSA::Archive archive;
+  ASSERT_EQ(archive.read(archivePath.string().c_str(), false), BSA::ERROR_NONE);
+  int calls = 0;
+  EXPECT_EQ(archive.extractAll(out.path().string().c_str(),
+                               [&](int, std::string) {
+                                 if (++calls > 50) {
+                                   ADD_FAILURE() << "the extraction does not end";
+                                   std::_Exit(1);
+                                 }
+                                 return true;
+                               }),
+            BSA::ERROR_NONE);
+}
+
+TEST(Bsa, ExtractAllOfAnEmptyArchive)
+{
+  TempDir out;
+  std::string bytes = readFile(dataDir() / "skyrimse.bsa").substr(0, 36);
+  bytes.replace(16, 16, 16, '\0');  // no folders, no files, no names
+  const fs::path archivePath = out.path() / "empty.bsa";
+  std::ofstream(archivePath, std::ios::binary) << bytes;
+
+  BSA::Archive archive;
+  ASSERT_EQ(archive.read(archivePath.string().c_str(), false), BSA::ERROR_NONE);
+  EXPECT_EQ(archive.extractAll(out.path().string().c_str(),
+                               [](int, std::string) {
+                                 return true;
+                               }),
+            BSA::ERROR_NONE);
 }
 
 TEST(Bsa, MissingFileIsReported)

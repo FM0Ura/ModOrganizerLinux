@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import fnmatch
-import os
 from collections.abc import Iterable
 from enum import Enum
 from pathlib import Path
@@ -16,7 +15,7 @@ from ..basic_features.basic_save_game_info import (
     BasicGameSaveGameInfo,
 )
 from ..basic_features.utils import is_directory
-from ..basic_game import BasicGame
+from ..basic_game import BasicGame, replace_variables
 
 
 class SubnauticaModDataChecker(BasicModDataChecker):
@@ -106,7 +105,7 @@ class SubnauticaGame(BasicGame, mobase.IPluginFileMapper):
     GameSavesDirectory = r"%GAME_PATH%\SNAppData\SavedGames"
 
     _game_extra_save_paths = [
-        r"%USERPROFILE%\Appdata\LocalLow\Unknown Worlds"
+        r"%USERPROFILE%\AppData\LocalLow\Unknown Worlds"
         r"\Subnautica\Subnautica\SavedGames"
     ]
 
@@ -182,7 +181,10 @@ class SubnauticaGame(BasicGame, mobase.IPluginFileMapper):
             BasicGameSaveGame(folder)
             for save_path in (
                 folder.absolutePath(),
-                *(os.path.expandvars(p) for p in self._game_extra_save_paths),
+                *(
+                    replace_variables(p.replace("\\", "/"), self)
+                    for p in self._game_extra_save_paths
+                ),
             )
             for folder in Path(save_path).glob("slot*")
         ]

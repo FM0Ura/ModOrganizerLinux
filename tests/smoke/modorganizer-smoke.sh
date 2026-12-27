@@ -30,7 +30,7 @@
 #    Skyrim SE plugin; MO2_SMOKE_MAIN_WINDOW=0 skips it (build.sh does that when the
 #    plugin is not installed). While it runs, a second `ModOrganizer nxm://...` must exit
 #    with 0 and the running one must log `download requested: nxm://...` (the nxm://
-#    handler, spec of Phase 4a).
+#    handler, spec of Phase 4a); the same for a modl:// link.
 #    Every plugin of bin/plugins/*.so must be logged as loaded by the application
 #    ("loaded plugin '...' from '<file>.so'") and none may log a load/initialisation failure.
 #    With the Python proxy installed (Phase 4d.1), Python must have started (no "failed to
@@ -51,6 +51,11 @@ set -euo pipefail
 INSTALL="${1:?usage: $0 <install prefix>}"
 APP="${MO2_SMOKE_APP:-$INSTALL/bin/ModOrganizer}"
 TIMEOUT="${MO2_SMOKE_TIMEOUT:-20}"
+
+# QtWebEngine (the main window's Nexus/browser parts) refuses to run as root (CI
+# container) without --no-sandbox
+chromium_flags="--disable-gpu"
+((EUID != 0)) || chromium_flags="--no-sandbox $chromium_flags"
 
 fail() { echo "smoke test FAILED: $*" >&2; exit 1; }
 
@@ -165,9 +170,7 @@ main_window() {
     touch "$marker"
     sleep 1
 
-    # QtWebEngine (the main window's Nexus/browser parts) refuses to run as root (CI
-    # container) without --no-sandbox; the application has no --disable-gpu option, the
-    # Chromium flag is the equivalent
+    # the application has no --disable-gpu option, the Chromium flag is the equivalent
     # no session bus: logins are in the Secret Service, the test must not touch the
     # keyring of the user
     app_env=(HOME="$home"
@@ -176,7 +179,7 @@ main_window() {
         XDG_RUNTIME_DIR="$work/runtime" TMPDIR="$work/tmp"
         DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus"
         MO2_VFS_BRIDGE=direct QT_QPA_PLATFORM=offscreen
-        QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu")
+        QTWEBENGINE_CHROMIUM_FLAGS="$chromium_flags")
     env "${app_env[@]}" "$APP" --logs -i smoke > "$out" 2>&1 < /dev/null &
     pid=$!
 
@@ -209,6 +212,22 @@ main_window() {
         done
         ((got)) || fail "the running application did not receive the nxm:// link"
         echo "nxm:// link forwarded"
+        # the same for a modl:// link; nothing listens on the port, so nothing is downloaded
+        echo "--- ModOrganizer modl://... (forwarded to the running application)"
+        link='modl://other/?url=https%3A%2F%2F127.0.0.1%3A1%2Ff.7z&name=n'
+        rc2=0
+        env "${app_env[@]}" timeout -k 5 20 "$APP" "$link" > "$second" 2>&1 < /dev/null ||
+            rc2=$?
+        cat "$second"
+        ((rc2 == 0)) || fail "the modl:// invocation exited with $rc2"
+        got=0
+        for ((i = 0; i < 20; i++)); do
+            grep -qF "direct download requested for game 'other': https://127.0.0.1:1/f.7z" \
+                "$instance"/logs/mo_interface.log "$out" 2>/dev/null && { got=1; break; }
+            sleep 0.5
+        done
+        ((got)) || fail "the running application did not receive the modl:// link"
+        echo "modl:// link forwarded"
         kill -TERM "$pid" 2>/dev/null || true
         for ((i = 0; i < 20; i++)); do
             kill -0 "$pid" 2>/dev/null || break
@@ -318,7 +337,7 @@ restart_once() {
         XDG_RUNTIME_DIR="$work/runtime" TMPDIR="$work/tmp"
         DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus"
         MO2_VFS_BRIDGE=direct QT_QPA_PLATFORM=offscreen MO2_SMOKE_RESTART_ONCE=1
-        QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu")
+        QTWEBENGINE_CHROMIUM_FLAGS="$chromium_flags")
     env "${app_env[@]}" "$APP" --logs -i smoke > "$out" 2>&1 < /dev/null &
     pid=$!
 

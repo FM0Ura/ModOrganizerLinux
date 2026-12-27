@@ -60,7 +60,9 @@ struct std::formatter<QVariant, CharT> : std::formatter<std::basic_string<CharT>
   FmtContext::iterator format(QVariant v, FmtContext& ctx) const
   {
     return std::format_to(
-        ctx.out(), "QVariant(type={}, value={})", v.typeName(),
+        ctx.out(), "QVariant(type={}, value={})",
+        // null for an invalid QVariant
+        v.isValid() ? v.typeName() : "invalid",
         (v.typeId() == QMetaType::Type::QByteArray ? "(binary)" : v.toString()));
   }
 };

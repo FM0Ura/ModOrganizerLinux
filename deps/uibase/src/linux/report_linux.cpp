@@ -20,8 +20,12 @@ void reportError(const QString& message)
 {
   log::error("{}", message);
 
-  if (!qobject_cast<QApplication*>(QCoreApplication::instance())) {
-    // no widgets without a QApplication (command line tools, tests): stderr only
+  // no widgets without a QApplication (command line tools, tests), and nobody to close
+  // a dialog without a screen, where `ModOrganizer run` would wait for ever: stderr
+  // only
+  if (!qobject_cast<QApplication*>(QCoreApplication::instance()) ||
+      QGuiApplication::platformName() == "offscreen" ||
+      QGuiApplication::platformName() == "minimal") {
     std::fprintf(stderr, "%s\n", message.toLocal8Bit().constData());
     return;
   }

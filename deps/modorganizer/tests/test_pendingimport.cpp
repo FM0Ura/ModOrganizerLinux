@@ -7,13 +7,13 @@ using namespace modlists;
 TEST(PendingImport, RoundTrip)
 {
   PendingImport p;
-  p.packagePath         = "/inst/modlist-import.mo2list";
-  p.destination         = Destination::ExistingProfile;
-  p.profileName         = "Default";
-  p.selectedEntries     = {0, 2, 5};
-  p.versionChoices      = {{2, VersionChoice::KeepMine}, {5, VersionChoice::UseList}};
-  p.sourceDownloadsDir  = "/old/downloads";
-  p.installedEntries    = {2};
+  p.packagePath        = "/inst/modlist-import.mo2list";
+  p.destination        = Destination::ExistingProfile;
+  p.profileName        = "Default";
+  p.selectedEntries    = {0, 2, 5};
+  p.versionChoices     = {{2, VersionChoice::KeepMine}, {5, VersionChoice::UseList}};
+  p.sourceDownloadsDir = "/old/downloads";
+  p.installedEntries   = {2};
 
   const QJsonObject json = toJson(p);
   EXPECT_EQ(json["destination"].toString(), "existingProfile");
@@ -90,6 +90,7 @@ TEST(PendingImport, MalformedFailsLoudly)
   expectInvalid(with("selectedEntries", QJsonArray{0, "a"}));
   expectInvalid(with("selectedEntries", QJsonArray{0, 1.5}));
   expectInvalid(with("installedEntries", QJsonArray{-1}));
+  expectInvalid(with("versionChoices", QJsonArray{}));
   expectInvalid(with("versionChoices", QJsonObject{{"x", "useList"}}));
   expectInvalid(with("versionChoices", QJsonObject{{"-2", "useList"}}));
   expectInvalid(with("versionChoices", QJsonObject{{"1", "maybe"}}));
