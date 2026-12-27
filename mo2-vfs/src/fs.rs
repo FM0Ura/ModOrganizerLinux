@@ -91,6 +91,11 @@ impl VfsShared {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// Number of files counted as open in the kernel (inodes, not handles).
+    pub fn open_files(&self) -> usize {
+        self.io_modes.len()
+    }
+
     /// Replaces tree and layers together if no operation touched the tree since `generation`
     /// was read (the new tree was built from a scan that missed it); otherwise gives the tree
     /// back. Returns the previous pair.

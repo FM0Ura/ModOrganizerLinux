@@ -8,6 +8,10 @@
 //! it accepts, or makes an open look like a conflict: nothing tells it from a file that is
 //! really open, so a conflict is only final after `LATE_RELEASE`.
 //!
+//! No release goes missing: once this daemon has read an open request, the kernel waits for
+//! the answer even if the program is killed, and sends the release afterwards (also when it
+//! refuses the answer). tests/fs_write.rs checks it (`killed_during_open_is_released`).
+//!
 //! `B` is the backing id. It is a parameter because a real one needs CAP_SYS_ADMIN, which
 //! the tests do not have.
 
@@ -132,6 +136,11 @@ impl<B: Clone> IoModes<B> {
             self.left_passthrough.wait_until(&mut modes, deadline);
         }
         true
+    }
+
+    /// Number of inodes with open files.
+    pub fn len(&self) -> usize {
+        self.modes.lock().len()
     }
 
     /// One open file of `ino` less.
