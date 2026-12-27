@@ -10,7 +10,7 @@ use crate::name::{fold, fold_path};
 use crate::tree::{Kind, Node, NodeId, Origin, TMP_PREFIX, Tree};
 use rustix::fs::FileType;
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, Timestamps, fchmod, futimens};
-use rustix::fs::{fstat, mkdirat, openat, renameat, statat, unlinkat};
+use rustix::fs::{Dir, fstat, mkdirat, openat, renameat, statat, unlinkat};
 use rustix::io::Errno;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -177,7 +177,38 @@ fn prepare_create(
     })?;
     let rel_dir = real_dir_rel(tree, layers, layer, parent).ok_or(Errno::ROFS)?;
     ensure_parents(layers, layer, &rel_dir)?;
+    if tree.hides(&layers.list[layer], &vpath) {
+        remove_hidden_files(&layers.list[layer], &rel_dir, name)?;
+    }
     Ok((layer, rel_dir))
+}
+
+/// Deletes the files of `layer` that a new entry `name` takes the place of, in any spelling. A
+/// rename over a name of several layers, or a deletion, only hides them: they would refuse the
+/// new entry, or come back beside it on the next rebuild. Directories stay (see `mkdir`).
+fn remove_hidden_files(layer: &Layer, rel_dir: &Path, name: &OsStr) -> Result<(), Errno> {
+    if layer.protected() {
+        return Ok(());
+    }
+    let key = fold(name);
+    let path = match rel_dir.as_os_str().is_empty() {
+        true => Path::new("."),
+        false => rel_dir,
+    };
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let dir = openat(&layer.dir, path, flags, Mode::empty())?;
+    for entry in Dir::read_from(&dir)? {
+        let entry = entry?;
+        let found = OsStr::from_bytes(entry.file_name().to_bytes());
+        if fold(found) != key {
+            continue;
+        }
+        match unlinkat(&dir, found, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT | Errno::ISDIR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 pub fn create_file(
@@ -1963,6 +1994,58 @@ mod tests {
             Some(Errno::INVAL)
         );
         assert!(!fx.p("x").exists());
+    }
+
+    /// A rename left the create layer's own file on disk, hidden: it was replaced, so it is
+    /// not in the way of a new file or directory, however it is spelled.
+    #[test]
+    fn a_replaced_file_of_the_create_layer_is_not_in_the_way() {
+        for hidden in ["x.txt", "X.txt"] {
+            let layers: &[(&str, &[&str])] = &[("orig", &[]), ("A", &["a.txt"]), ("o", &[hidden])];
+            let replaced = || {
+                let mut fx = fixture(layers, true);
+                fx.rename("", "a.txt", "", "x.txt").unwrap();
+                assert!(fx.p("o").join(hidden).is_file());
+                fx.unlink("", "x.txt").unwrap();
+                fx
+            };
+            let mut fx = replaced();
+            fx.create("", "x.txt").unwrap();
+            assert_eq!(std::fs::read(fx.p("o/x.txt")).unwrap(), b"");
+            assert_eq!(std::fs::read_dir(fx.p("o")).unwrap().count(), 1);
+            fx.tree = fx.rebuild();
+            assert_eq!(fx.tree.node(fx.id("x.txt")).name, "x.txt");
+
+            let mut fx = replaced();
+            let root = fx.id("");
+            let mode = Mode::from_raw_mode(0o755);
+            mkdir(&mut fx.tree, &fx.layers, root, OsStr::new("x.txt"), mode).unwrap();
+            assert!(fx.p("o/x.txt").is_dir());
+        }
+    }
+
+    /// The replaced file may share its data with another one (a hard link).
+    #[test]
+    fn creating_over_a_replaced_file_keeps_its_hard_links() {
+        let layers: &[(&str, &[&str])] = &[("orig", &[]), ("A", &["a.txt"]), ("o", &["x.txt"])];
+        let mut fx = fixture(layers, true);
+        std::fs::hard_link(fx.p("o/x.txt"), fx.p("backup.txt")).unwrap();
+        fx.rename("", "a.txt", "", "x.txt").unwrap();
+        fx.unlink("", "x.txt").unwrap();
+        fx.create("", "x.txt").unwrap();
+        assert_eq!(std::fs::read(fx.p("backup.txt")).unwrap(), b"o:x.txt");
+    }
+
+    /// Nothing hid this one: it was written outside the mount and must not be lost.
+    #[test]
+    fn create_does_not_replace_a_file_written_outside_the_mount() {
+        let mut fx = std_fixture();
+        write(&fx.p("overwrite"), "new.txt", "outside");
+        assert_eq!(fx.create("", "new.txt").err(), Some(Errno::EXIST));
+        assert_eq!(
+            std::fs::read(fx.p("overwrite/new.txt")).unwrap(),
+            b"outside"
+        );
     }
 
     #[test]

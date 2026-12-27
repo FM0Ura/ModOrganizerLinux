@@ -222,6 +222,13 @@ impl Tree {
         self.whiteouts.paths.insert(key, places);
     }
 
+    /// Whether the entry of `layer` at `vpath` is hidden.
+    pub fn hides(&self, layer: &Layer, vpath: &Path) -> bool {
+        let (place, key) = (layer.place(), fold_path(vpath));
+        let w = &self.whiteouts;
+        w.paths.get(&key).is_some_and(|p| p.contains(&place)) || w.origins.contains(&(place, key))
+    }
+
     /// Stops hiding `layer` at `key` on rebuilds; the other layers stay hidden there.
     fn unhide(&mut self, key: &Key, layers: &Layers, layer: LayerId) {
         let Some(hidden) = self.whiteouts.paths.get_mut(key) else {
