@@ -9,7 +9,9 @@
    jogo usa: documentos, configurações, saves) na primeira vez. O Mod Organizer lê as
    pastas "My Games" e AppData do jogo nesse prefixo
    (`<biblioteca da Steam>/steamapps/compatdata/<app id>/pfx`); sem ele, usa as pastas XDG
-   e avisa no log.
+   e avisa no log. Se você rodar um jogo da Bethesda pela Steam pela primeira vez com o Mod
+   Organizer já aberto, ele passa a usar as pastas do prefixo na próxima vez que você
+   executar um programa por ele. Os arquivos das pastas XDG ficam onde estão.
 
 ## Criar uma instância
 
