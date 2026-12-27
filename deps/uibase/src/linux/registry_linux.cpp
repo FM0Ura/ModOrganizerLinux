@@ -2,7 +2,8 @@
 // on a plain INI file.
 //
 // - section and key names are matched case-insensitively, after trimming whitespace,
-//   and keep their existing spelling,
+//   and keep their existing spelling; the first section of a name is the one that is
+//   changed or removed, the same one the reader uses (uibase/linux/inifile.h),
 // - a missing key is added after the last non-blank line of its section, a missing
 //   section is added at the end of the file, a missing file is created,
 // - a null key removes the whole section, a null value removes the key,
@@ -244,7 +245,7 @@ namespace
     return a.trimmed().compare(b.trimmed(), Qt::CaseInsensitive) == 0;
   }
 
-  // section name of a "[name]" line
+  // section name of a "[name]" line; the closing bracket isn't needed, as on Windows
   std::optional<QString> sectionName(const QString& line)
   {
     const QString t = line.trimmed();
@@ -253,11 +254,7 @@ namespace
     }
 
     const qsizetype end = t.indexOf(']');
-    if (end < 0) {
-      return std::nullopt;
-    }
-
-    return t.mid(1, end - 1);
+    return end < 0 ? t.mid(1) : t.mid(1, end - 1);
   }
 
   // position of '=' in a "key=value" line, -1 for other lines

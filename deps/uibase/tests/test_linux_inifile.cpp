@@ -80,10 +80,22 @@ TEST(LinuxIniFile, CrLf)
 
 TEST(LinuxIniFile, RepeatedKeyFirstWins)
 {
-  const auto i = ini("[s]\na=1\na=2\n[S]\na=3\nb=4\n");
+  const auto i = ini("[s]\na=1\na=2\n");
   EXPECT_EQ(i.value("s", "a"), QString("1"));
-  EXPECT_EQ(i.value("s", "b"), QString("4"));
-  EXPECT_EQ(i.sectionNames(), QStringList{"s"});
+}
+
+// only the first section of a name is read, but all of them are listed
+TEST(LinuxIniFile, RepeatedSectionFirstWins)
+{
+  const auto i = ini("[s]\na=1\n[t]\nc=5\n[S]\na=3\nb=4\n");
+  EXPECT_EQ(i.value("s", "a"), QString("1"));
+  EXPECT_FALSE(i.value("s", "b"));
+  EXPECT_EQ(i.keyNames("S"), QStringList{"a"});
+  EXPECT_EQ(i.value("t", "c"), QString("5"));
+  EXPECT_EQ(i.sectionNames(), (QStringList{"s", "t", "S"}));
+
+  // also when the first one is empty
+  EXPECT_FALSE(ini("[s]\n[s]\na=1\n").value("s", "a"));
 }
 
 TEST(LinuxIniFile, KeysOutsideSectionIgnoredAndKeyWithoutEquals)

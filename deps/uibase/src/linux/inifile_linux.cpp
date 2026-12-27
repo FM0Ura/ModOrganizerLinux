@@ -125,18 +125,9 @@ IniFile IniFile::parse(const QByteArray& data)
       const QString name =
           (close == -1 ? line.mid(1) : line.mid(1, close - 1)).trimmed();
 
-      auto itor =
-          std::find_if(ini.m_sections.begin(), ini.m_sections.end(), [&](auto&& s) {
-            return s.name.compare(name, Qt::CaseInsensitive) == 0;
-          });
-
-      if (itor == ini.m_sections.end()) {
-        ini.m_sections.push_back({name, {}});
-        current = &ini.m_sections.back();
-      } else {
-        // keys of a repeated section are added to the first one
-        current = &*itor;
-      }
+      // a repeated section is another one, that find() doesn't reach
+      ini.m_sections.push_back({name, {}});
+      current = &ini.m_sections.back();
 
       continue;
     }

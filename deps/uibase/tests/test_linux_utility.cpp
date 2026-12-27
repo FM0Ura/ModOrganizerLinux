@@ -613,6 +613,37 @@ TEST(Registry, RefusesBrokenEncodings)
   }
 }
 
+// the reader and the writer use the first section of a name, like Windows
+TEST(Registry, RepeatedSection)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("repeated.ini");
+  const auto wpath   = path.toStdWString();
+
+  writeFile(path, "[A]\na=1\n[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"<missing>"_s);
+
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"b", L"4", wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[A]\na=1\nb=4\n[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"4"_s);
+
+  // a removed key doesn't come back from the other section
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"b", nullptr, wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[A]\na=1\n[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"<missing>"_s);
+
+  ASSERT_TRUE(WriteRegistryValue(L"A", nullptr, nullptr, wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[B]\n[a]\na=2\nb=3\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"b"), u"3"_s);
+
+  // the closing bracket isn't needed
+  writeFile(path, "[A\na=1\n[A]\na=2\n");
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"a", L"3", wpath.c_str()));
+  EXPECT_EQ(readFile(path), "[A\na=3\n[A]\na=2\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"a"), u"3"_s);
+}
+
 // --- PE version resources --------------------------------------------------------
 
 TEST(FileVersion, ReadsPe)
