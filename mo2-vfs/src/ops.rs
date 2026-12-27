@@ -181,7 +181,7 @@ pub fn create_file(
         dir_origins: Vec::new(),
         children: BTreeMap::new(),
     };
-    Ok((tree.insert(parent, node), fd))
+    Ok((tree.insert(parent, node, layers), fd))
 }
 
 pub fn mkdir(
@@ -214,7 +214,7 @@ pub fn mkdir(
         dir_origins: vec![origin],
         children: BTreeMap::new(),
     };
-    Ok(tree.insert(parent, node))
+    Ok(tree.insert(parent, node, layers))
 }
 
 pub fn unlink(tree: &mut Tree, layers: &Layers, parent: NodeId, name: &OsStr) -> Result<(), Errno> {
@@ -563,7 +563,10 @@ pub fn rename(
         record_replaced(tree, layers, d, &new_vpath, dest_layer);
     }
     tree.whiteout_path(&old_vpath, layers);
-    tree.move_node(src, new_parent, new_name);
+    tree.move_node(src, new_parent, new_name, layers);
+    // Not only the entry that was shown: every layer above could have one, also when the name
+    // was deleted before.
+    tree.whiteout_above(&new_vpath, layers, dest_layer);
     Ok(())
 }
 
@@ -585,7 +588,7 @@ fn record_replaced(tree: &mut Tree, layers: &Layers, id: NodeId, vpath: &Path, k
         if l != keep
             && let Some(layer) = layers.list.get(l)
         {
-            tree.whiteout_origin(&layer.source, vpath);
+            tree.whiteout_origin(layer, vpath);
         }
     }
     for (c, p) in children {
@@ -687,6 +690,16 @@ mod tests {
         /// What a rebuild (tree update) produces from the current whiteouts.
         fn rebuild(&self) -> Tree {
             Tree::build_with(&self.layers, &Skip::default(), self.tree.whiteouts())
+        }
+        /// Whether the entry of `layer` at `vpath` is hidden on rebuilds.
+        fn hides(&self, layer: LayerId, vpath: &str) -> bool {
+            let (w, key) = (
+                self.tree.whiteouts(),
+                crate::name::fold_path(Path::new(vpath)),
+            );
+            let place = self.layers.list[layer].place();
+            w.paths.get(&key).is_some_and(|p| p.contains(&place))
+                || w.origins.contains(&(place, key))
         }
         fn layer_of(&self, vpath: &str) -> LayerId {
             self.tree.node(self.id(vpath)).origin.layer
@@ -1434,7 +1447,7 @@ mod tests {
         fx.rename("", "f.txt", "", "F.TXT").unwrap();
         assert!(fx.p("A/F.TXT").exists());
         assert_eq!(fx.tree.node(fx.id("f.txt")).name, "F.TXT");
-        assert!(fx.tree.whiteouts().paths.is_empty());
+        assert!(!fx.hides(1, "f.txt"));
         let t = fx.rebuild();
         let n = t.node(t.lookup(Path::new("f.txt")).unwrap());
         assert_eq!(
@@ -1558,18 +1571,56 @@ mod tests {
         assert!(v.lookup(Path::new("textures/rock.dds")).is_none());
     }
 
+    /// One source mapped to two destinations: what is hidden at one says nothing about the
+    /// other.
+    #[test]
+    fn whiteouts_tell_the_destinations_of_a_source_apart() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join("orig")).unwrap();
+        for f in ["S/f.txt", "S/sub/x.txt", "S/x.txt", "N/f.txt", "A/t.txt"] {
+            write(tmp.path(), f, f);
+        }
+        let layers = |tmp: &TempDir, maps: &[(&str, &str)]| {
+            open_layers(&RootSpec {
+                mountpoint: tmp.path().join("orig"),
+                layers: maps
+                    .iter()
+                    .map(|(d, t)| spec(tmp.path().join(d), t, true, false))
+                    .collect(),
+            })
+            .unwrap()
+        };
+
+        // b/f.txt is hidden while S is only mounted in a/
+        let mut fx = assemble(tmp, vec![]);
+        fx.layers = layers(&fx.tmp, &[("S", "a"), ("N", "b")]);
+        fx.tree = Tree::build(&fx.layers, &Skip::default());
+        fx.unlink("b", "f.txt").unwrap();
+        fx.layers = layers(&fx.tmp, &[("S", "a"), ("N", "b"), ("S", "b")]);
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("b/f.txt"), "S arrived in b/ later");
+        assert_eq!(fx.layer_of("b/f.txt"), 3);
+        assert!(!fx.gone("a/f.txt"));
+
+        // sub/x.txt is S/x.txt over S/sub/x.txt; only the first is replaced
+        fx.layers = layers(&fx.tmp, &[("S", ""), ("A", ""), ("S", "sub")]);
+        fx.tree = Tree::build(&fx.layers, &Skip::default());
+        fx.rename("", "t.txt", "sub", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("sub/x.txt"), 2);
+        fx.layers = layers(&fx.tmp, &[("S", ""), ("S", "sub")]);
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("sub/x.txt"), "without A, the one below it");
+        assert_eq!(fx.layer_of("sub/x.txt"), 1);
+    }
+
     #[test]
     fn rename_over_higher_layer_file_stays_winning_after_rebuild() {
         let mut fx = std_fixture();
         fx.rename("", "a.txt", "", "b.txt").unwrap();
         assert!(fx.p("B/b.txt").is_file(), "the replaced file is untouched");
         assert!(!fx.tree.whiteouts().origins.is_empty());
-        assert!(
-            !fx.tree
-                .whiteouts()
-                .paths
-                .contains_key(&crate::name::fold_path(Path::new("b.txt")))
-        );
+        assert!(!fx.hides(1, "b.txt"));
         let t = fx.rebuild();
         let n = t.node(t.lookup(Path::new("b.txt")).unwrap());
         assert_eq!(n.origin.layer, 1, "A wins, B's entry stays hidden");
@@ -1584,6 +1635,74 @@ mod tests {
                 .layer,
             2
         );
+    }
+
+    /// The replaced name is in two layers above the one of the moved file: hiding only the
+    /// one that was shown would bring the other back.
+    #[test]
+    fn rename_over_a_name_of_several_higher_layers_stays_winning_after_rebuild() {
+        let layers: &[(&str, &[&str])] = &[
+            ("orig", &[]),
+            ("A", &["a.txt", "src/f.txt"]),
+            ("B", &["x.txt", "B.txt", "dst/keep.mohidden"]),
+            ("C", &["X.txt", "dst/keep.mohidden"]),
+            ("o", &[]),
+        ];
+        let mut fx = fixture(layers, true);
+        fx.rename("", "a.txt", "", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("x.txt"), 1);
+        // and once more, from a layer in between
+        fx.rename("", "B.txt", "", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("x.txt"), 2);
+        assert!(fx.p("C/X.txt").is_file(), "C's file is untouched");
+        // deleting the result does not bring any of them back
+        fx.unlink("", "x.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert!(fx.gone("x.txt"));
+    }
+
+    /// A layer whose directory was hidden by a rename gets a new one at that name.
+    #[test]
+    fn a_new_dir_in_a_layer_hidden_by_a_rename_is_shown_after_rebuild() {
+        let layers: &[(&str, &[&str])] = &[
+            ("orig", &[]),
+            ("A", &["src/f.txt"]),
+            ("o", &["dst/keep.mohidden"]),
+        ];
+        let mut fx = fixture(layers, true);
+        let skip = Skip::new(&[".mohidden".to_string()], &[]);
+        fx.tree = Tree::build(&fx.layers, &skip);
+        fx.rename("", "src", "", "dst").unwrap();
+        fx.rename("", "dst", "", "moved").unwrap();
+        let root = fx.id("");
+        let mode = Mode::from_raw_mode(0o755);
+        mkdir(&mut fx.tree, &fx.layers, root, OsStr::new("dst"), mode).unwrap();
+        fx.create("dst", "new.txt").unwrap();
+        fx.tree = fx.rebuild();
+        assert!(!fx.gone("dst/new.txt"));
+    }
+
+    /// The same when the name was deleted first, so there is nothing to replace.
+    #[test]
+    fn rename_to_a_deleted_name_of_higher_layers_stays_winning_after_rebuild() {
+        let layers: &[(&str, &[&str])] = &[
+            ("orig", &[]),
+            ("A", &["a.txt", "src/f.txt"]),
+            ("B", &["x.txt", "dst/f.txt"]),
+            ("C", &["x.txt"]),
+            ("o", &[]),
+        ];
+        let mut fx = fixture(layers, true);
+        fx.unlink("", "x.txt").unwrap();
+        fx.rename("", "a.txt", "", "x.txt").unwrap();
+        fx.unlink("dst", "f.txt").unwrap();
+        fx.rmdir("", "dst").unwrap();
+        fx.rename("", "src", "", "dst").unwrap();
+        fx.tree = fx.rebuild();
+        assert_eq!(fx.layer_of("x.txt"), 1);
+        assert_eq!(fx.layer_of("dst/f.txt"), 1);
     }
 
     #[test]
