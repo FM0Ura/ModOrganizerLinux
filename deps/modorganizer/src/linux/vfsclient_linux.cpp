@@ -32,6 +32,7 @@ struct VfsClient::State
   bool busy            = false;
   bool leave           = false;
   int exitCode         = 0;
+  RemoteHelper remote;
   QString exitText;
   QEventLoop* loop = nullptr;
   std::function<void()> unmounted;
@@ -191,6 +192,11 @@ void VfsClient::kill()
   }
 }
 
+VfsClient::RemoteHelper VfsClient::remoteHelper() const
+{
+  return m_state->remote;
+}
+
 void VfsClient::leaveRunning()
 {
   m_state->leave = true;
@@ -332,7 +338,11 @@ void VfsClient::onLine(const QByteArray& line)
   const auto name  = event.value("event").toString();
 
   if (name == "hello") {
-    s.hello = true;
+    s.hello        = true;
+    const auto pid = event.value("pid").toInteger();
+    if (pid > 0 && pid != s.process.processId()) {
+      s.remote = {pid, event.value("start_time").toInteger()};
+    }
   } else if (name == "unmounted" && !s.expectUnmounted) {
     if (s.unmounted) {
       s.unmounted();

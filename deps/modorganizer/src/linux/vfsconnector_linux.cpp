@@ -157,6 +157,45 @@ std::optional<QStringList> parseMountedRoots(const QByteArray& output)
   return std::nullopt;
 }
 
+// runs `mo2-vfs --kill-helper` where the helper runs (the host), which ends exactly
+// that process, if it still is the same one, and waits for its end
+void killRemoteHelper(const VfsClient::RemoteHelper& helper)
+{
+  const auto binary = vfsBinary();
+
+  QProcess process;
+  process.setProcessChannelMode(QProcess::SeparateChannels);
+
+  try {
+    const auto cmd =
+        vfsbridge::helperCommand(binary, {"--kill-helper", QString::number(helper.pid),
+                                          QString::number(helper.startTime)});
+    process.start(cmd.program, cmd.arguments);
+  } catch (const std::exception& e) {
+    log::warn("cannot end mo2-vfs {}: {}", helper.pid, e.what());
+    return;
+  }
+
+  if (!process.waitForStarted(5000)) {
+    log::warn("cannot run {} --kill-helper: {}", binary, process.errorString());
+    return;
+  }
+
+  process.closeWriteChannel();
+
+  if (!process.waitForFinished(10000)) {
+    log::warn("{} --kill-helper did not finish in time", binary);
+    process.kill();
+    process.waitForFinished(2000);
+    return;
+  }
+
+  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+    log::warn("mo2-vfs {} could not be ended: {}", helper.pid,
+              QString::fromUtf8(process.readAllStandardError()).trimmed());
+  }
+}
+
 // the mo2-vfs mount points of the mount namespace of the helper (`mo2-vfs
 // --list-mounts`: on the host, when Mod Organizer is in a container); nothing when the
 // mount table could not be read
@@ -681,7 +720,7 @@ private:
     if (m_client && !m_client->exited()) {
       // a hung helper; its exited handler comes back here
       log::error("killing mo2-vfs, which stopped answering: {}", reason);
-      m_client->kill();
+      killClient();
     }
 
     if (m_active || m_activating || !m_leftMounted.isEmpty()) {
@@ -823,7 +862,7 @@ private:
 
       // its end is not a loss (the exited handler would report one while activating)
       m_client->setExitedHandler(nullptr);
-      m_client->kill();
+      killClient();
     }
 
     m_client.reset();
@@ -905,6 +944,17 @@ private:
     process->start(cmd.program, cmd.arguments);
     process->closeWriteChannel();
     deadline->start(10000);
+  }
+
+  // kills the helper, which stopped answering; in a container the client is only its
+  // bridge to the host, and a stopped helper never sees that it is gone
+  void killClient()
+  {
+    const auto remote = m_client->remoteHelper();
+    m_client->kill();
+    if (remote.pid > 0) {
+      killRemoteHelper(remote);
+    }
   }
 
   // discards the client, which waits for the helper to end, unless a program keeps it

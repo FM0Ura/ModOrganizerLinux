@@ -80,6 +80,16 @@ public:
   // handler is called
   void kill();
 
+  // the mo2-vfs process of the hello event, when it is not the one that was started
+  // (which is then its client in a container, distrobox-host-exec: kill() doesn't reach
+  // mo2-vfs); pid is 0 otherwise, and for a mo2-vfs that doesn't say it
+  struct RemoteHelper
+  {
+    qint64 pid       = 0;
+    qint64 startTime = 0;  // tells it from a later process with the same pid
+  };
+  RemoteHelper remoteHelper() const;
+
   // the destructor will not wait for the process: it is known not to end yet (a program
   // uses its mount)
   void leaveRunning();

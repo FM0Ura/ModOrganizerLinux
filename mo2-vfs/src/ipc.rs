@@ -55,6 +55,10 @@ pub enum Request {
 pub enum Event {
     Hello {
         version: String,
+        /// This process and when it started, for `--kill-helper`: the application may only
+        /// know the pid of its client in a container.
+        pid: u32,
+        start_time: u64,
     },
     Ready {
         roots: Vec<PathBuf>,
@@ -473,9 +477,11 @@ mod tests {
         assert_eq!(j(&Event::Unmounted), r#"{"event":"unmounted"}"#);
         assert_eq!(
             j(&Event::Hello {
-                version: "1".into()
+                version: "1".into(),
+                pid: 7,
+                start_time: 9,
             }),
-            r#"{"event":"hello","version":"1"}"#
+            r#"{"event":"hello","version":"1","pid":7,"start_time":9}"#
         );
         assert_eq!(
             j(&Event::bad_request("m")),
