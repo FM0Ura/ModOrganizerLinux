@@ -144,8 +144,14 @@ void TutorialControl::startTutorial(const QString& tutorial)
   }
 }
 
+// lockUI(), simulateClick() and waitForTabOpen() can be called by the tutorial script
+// after finish(), which drops the view before its deferred deletion: nothing to do then
 void TutorialControl::lockUI(bool locked)
 {
+  if (m_TutorialView == nullptr || m_TutorialView->rootObject() == nullptr) {
+    return;
+  }
+
   m_TutorialView->setAttribute(Qt::WA_TransparentForMouseEvents, !locked);
 
   QMetaObject::invokeMethod(m_TutorialView->rootObject(), "enableBackground",
@@ -154,11 +160,21 @@ void TutorialControl::lockUI(bool locked)
 
 void TutorialControl::simulateClick(int x, int y)
 {
+  if (m_TutorialView == nullptr || m_TargetControl == nullptr) {
+    return;
+  }
+
   bool wasTransparent = m_TutorialView->testAttribute(Qt::WA_TransparentForMouseEvents);
   if (!wasTransparent) {
     m_TutorialView->setAttribute(Qt::WA_TransparentForMouseEvents, true);
   }
-  QWidget* hitControl    = m_TargetControl->childAt(x, y);
+  QWidget* hitControl = m_TargetControl->childAt(x, y);
+  if (hitControl == nullptr) {
+    if (!wasTransparent) {
+      m_TutorialView->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    }
+    return;
+  }
   QPoint globalPos       = m_TargetControl->mapToGlobal(QPoint(x, y));
   QPoint hitPos          = hitControl->mapFromGlobal(globalPos);
   QMouseEvent* downEvent = new QMouseEvent(
@@ -189,7 +205,6 @@ void TutorialControl::finish()
   if (m_TutorialView != nullptr) {
     m_TutorialView->deleteLater();
   }
-  m_TutorialView = nullptr;
   m_TutorialView = nullptr;
 }
 
@@ -349,6 +364,9 @@ bool TutorialControl::waitForTabOpen(const QString& tabControlName, const QStrin
                                      SLOT(tabChangedProxy(int))));
         lockUI(false);
       } else {
+        if (m_TutorialView == nullptr) {
+          return false;
+        }
         QObject* background = m_TutorialView->rootObject();
         QTimer::singleShot(1, background, SLOT(nextStep()));
         lockUI(true);

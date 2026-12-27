@@ -32,8 +32,9 @@ Rules:
   Service through `secretstore_linux.cpp`, over libsecret in
   `secretservice_linux.cpp`; in memory when there is no Secret Service);
   `settings.cpp` → `settings_linux.cpp` (`registerAsNXMHandler`, `registerAsMODLHandler` and
-  `NexusSettings::dump`: the nxm:// handler of `nxmhandler_linux.cpp` instead of
-  `nxmhandler.exe`)).
+  `NexusSettings::dump`: the nxm:// and modl:// handlers of `nxmhandler_linux.cpp` instead
+  of `nxmhandler.exe`; the modl:// links that it would translate into the `download` command
+  are read by `modllink.cpp`)).
 - `win32compat_linux.h`, included by `pch.h` on Linux after `<uibase/win32compat.h>`,
   has the few Win32 functions and MSVC macros that shared code calls directly
   (`GetLastError()` is `errno`, `Sleep()`, `GetProcessId()` of a pid `HANDLE`,
