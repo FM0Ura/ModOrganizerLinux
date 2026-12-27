@@ -7,10 +7,10 @@
 | Game | Status |
 |------|--------|
 | Skyrim Special Edition (Steam + Proton) | Working: mods through the virtual file system, SKSE, LOOT and SSEEdit, checked in the manual tests on Bazzite. |
-| Cyberpunk 2077 (Steam + Proton) | Working: mods through the virtual file system, checked manually on Bazzite. CET and RED4ext need `WINEDLLOVERRIDES` (see [Proxy DLLs](#proxy-dlls-wine-dll-overrides)). |
+| Cyberpunk 2077 (Steam + Proton) | Working: mods through the virtual file system, checked manually on Bazzite. CET and RED4ext load on their own (see [Proxy DLLs](#proxy-dlls-wine-dll-overrides)). |
 | NieR:Automata (Steam + Proton) | Working: mods through the virtual file system, checked manually on Bazzite. Every mod goes through the manual installer (the plugin, as upstream, does not recognize mod layouts). |
-| Stellar Blade (Steam + Proton) | Implemented, manual test pending: a `basic_games` plugin of our own that sorts `.pak` and UE4SS mods on install and generates the UE4SS `mods.txt`. UE4SS needs `WINEDLLOVERRIDES` (see [Stellar Blade](#stellar-blade)). |
-| The Witcher 3: Wild Hunt — Remastered (Steam + Proton) | Works: mods through the virtual file system, checked by hand on Bazzite with 4 Remastered mods (`mods/` only, `mods/` + `dlc/` + `bin/config`, FOMOD and a script). The data folder is the game root and the installer recognizes the Remastered layout (see [The Witcher 3](#the-witcher-3)). `mods.settings` is not managed. |
+| Stellar Blade (Steam + Proton) | Implemented, manual test pending: a `basic_games` plugin of our own that sorts `.pak` and UE4SS mods on install and generates the UE4SS `mods.txt`. UE4SS loads on its own (see [Stellar Blade](#stellar-blade)). |
+| The Witcher 3: Wild Hunt — Remastered (Steam + Proton) | Works: mods through the virtual file system, checked by hand on Bazzite with 4 Remastered mods (`mods/` only, `mods/` + `dlc/` + `bin/config`, FOMOD and a script). The data folder is the game root and the installer recognizes the Remastered layout (see [The Witcher 3](#the-witcher-3)). |
 
 Every other game is only detected (the Bethesda plugins and the about 75 games of
 `basic_games`) and has **not** been validated yet. Baldur's Gate 3 has been tried and has
@@ -59,19 +59,24 @@ rpm-ostree, `rpm-ostree uninstall dotnet-runtime-8.0`, then reboot.
 
 ### Proxy DLLs (Wine DLL overrides)
 
-Mods that ship a "proxy" DLL (Cyberpunk 2077: CET and RED4ext, with `version.dll` and
-`winmm.dll`; Baldur's Gate 3: Script Extender, `DWrite.dll`; NieR:Automata: FAR,
-`dinput8.dll`) **do not load by themselves on Linux**: forced libraries
-(`executableForcedLoads`, and the BG3 plugin's `force_load_dlls` option) are ignored, and
-Wine prefers its own DLL to the one in the game folder. Since Mod Organizer starts the game
-through Proton, Steam launch options do not apply either. In **Tools, Modify Executables...**,
-select the game executable and, in the **Proton** group, on the **Environment** line, write
-`WINEDLLOVERRIDES=<dll>=n,b` (without `.dll`; several DLLs separated by commas):
+Some mods load through a "proxy" DLL next to the game, and Wine prefers its own DLL of that
+name unless told otherwise. Mod Organizer tells it for the DLLs the game plugin knows, with
+`WINEDLLOVERRIDES`, when you start the game: CET and RED4ext in Cyberpunk 2077
+(`version.dll`, `winmm.dll`), FAR in NieR:Automata (`dinput8.dll`), UE4SS in Stellar Blade
+(`dwmapi.dll`), BepInEx in Subnautica, Valheim and Silksong (`winhttp.dll`), and in
+Baldur's Gate 3 the DLLs in the `bin` folder of the active mods (the plugin's
+`force_load_dlls` option), such as the Script Extender's `DWrite.dll`.
 
-- `WINEDLLOVERRIDES=version,winmm=n,b` (Cyberpunk 2077)
-- `WINEDLLOVERRIDES=DWrite=n,b` (Baldur's Gate 3)
-- `WINEDLLOVERRIDES=dinput8=n,b` (NieR:Automata)
-- `WINEDLLOVERRIDES=dwmapi=n,b` (Stellar Blade, UE4SS)
+For another DLL, open **Tools, Modify Executables...**, select the game executable and do
+one of these:
+
+- turn on **Force load libraries**, choose **Configure Libraries** and add the name of the
+  DLL (`dinput8.dll`, without a folder);
+- in the **Proton** group, on the **Environment** line, write `WINEDLLOVERRIDES=<dll>=n,b`
+  (without `.dll`; several DLLs separated by commas). What you write there wins over the
+  automatic value for the same DLL.
+
+Steam launch options do not apply, since Mod Organizer starts the game through Proton.
 
 ### Stellar Blade
 
@@ -102,8 +107,8 @@ inside a mod **does not apply**. Saves (`AppData/Local/SB/Saved/SaveGames`, in t
 are listed but are not per profile. The profile's `.ini` files (`Engine.ini`, `Game.ini`,
 `Input.ini`, `GameUserSettings.ini`) are mapped to `AppData/Local/SB/Saved/Config/WindowsNoEditor`
 only when the profile uses **Use profile-specific Game INI Files** (in **Configure
-Profiles**). UE4SS uses a proxy DLL (`dwmapi.dll`) and needs the override above; the plugin
-cannot set it.
+Profiles**). UE4SS uses a proxy DLL (`dwmapi.dll`), which Mod
+Organizer has Wine load when the game starts.
 
 ### The Witcher 3
 
@@ -119,8 +124,10 @@ installer takes that layout as it is and fixes the older ones:
 An archive with nothing recognizable, or with an `.exe`, opens the manual installer. A
 Remastered install ships only the DX12 executable (`bin/x64_dx12/witcher3.exe`), which the
 plugin uses when there is no `bin/x64`. The plugin does **not** write `mods.settings` (mod
-priority and activation in 5.02): the order is the game's own. On the Remastered, use only
-mods with the Nexus "Remastered Compatible" tag.
+priority and activation in 5.02): the order is the game's own. With **Use profile-specific
+Game INI Files**, each profile keeps its own `mods.settings`, `user.settings`,
+`dx12user.settings` and `input.settings`. On the Remastered, use only mods with the Nexus
+"Remastered Compatible" tag.
 
 #### Script Merger
 

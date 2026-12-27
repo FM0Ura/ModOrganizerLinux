@@ -13,6 +13,8 @@ from ..basic_game import BasicGame
 _TOP_FOLDERS = ("mods", "dlc", "bin")
 _MENU = "bin/config/r4game/user_config_matrix/pc"
 _JUNK_EXTENSIONS = (".txt", ".md", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".url")
+# Patch scripts for Windows that some archives carry
+_SCRIPT_EXTENSIONS = (".bat", ".cmd", ".ps1")
 
 
 class Witcher3SaveGame(BasicGameSaveGame):
@@ -30,7 +32,9 @@ class Witcher3ModDataChecker(mobase.ModDataChecker):
 
     @staticmethod
     def _is_junk(entry: mobase.FileTreeEntry) -> bool:
-        return entry.isFile() and entry.name().casefold().endswith(_JUNK_EXTENSIONS)
+        return entry.isFile() and entry.name().casefold().endswith(
+            _JUNK_EXTENSIONS + _SCRIPT_EXTENSIONS
+        )
 
     @staticmethod
     def _destination(entry: mobase.FileTreeEntry) -> str | None:
@@ -146,7 +150,11 @@ class Witcher3Game(BasicGame):
         return directory.exists(self.GameBinary) or directory.exists(self._DX12_BINARY)
 
     def iniFiles(self):
-        return ["user.settings", "input.settings"]
+        files = ["user.settings", "input.settings"]
+        if self.gameDirectory().exists(self._DX12_BINARY):
+            files.append("dx12user.settings")
+        # Priority and state of the mods
+        return [*files, "mods.settings"]
 
     def listSaves(self, folder: QDir) -> List[mobase.ISaveGame]:
         ext = self._mappings.savegameExtension.get()

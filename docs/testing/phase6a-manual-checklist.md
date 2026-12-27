@@ -22,7 +22,7 @@ Spec: [`../superpowers/specs/2026-10-25-phase6a-stellar-blade-design.md`](../sup
 
 ## 3. DLL proxy do UE4SS
 
-- [ ] **Tools → Modify Executables…**, selecionar o executável **"Stellar Blade"** (`SB.exe`; o BasicGame registra o launcher e o binário com o mesmo título e só o primeiro, o `SB.exe`, sobrevive na lista) e, no grupo **Proton**, na linha **Environment**, escrever `WINEDLLOVERRIDES=dwmapi=n,b`; **OK**.
+- [ ] **Tools → Modify Executables…**, selecionar o executável **"Stellar Blade"** (`SB.exe`; o BasicGame registra o launcher e o binário com o mesmo título e só o primeiro, o `SB.exe`, sobrevive na lista) e, no grupo **Proton**, na linha **Environment**, escrever `WINEDLLOVERRIDES=dwmapi=n,b`; **OK**. (Desde a branch `fix-games-linux`, de 2026-12-27, o MO2 define isso sozinho: testar sem a variável.)
 
 ## 4. Execução
 

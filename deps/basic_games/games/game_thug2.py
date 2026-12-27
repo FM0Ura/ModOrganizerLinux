@@ -1,12 +1,10 @@
 # -*- encoding: utf-8 -*-
 
-import os
-
 from PyQt6.QtCore import QDir, QFileInfo
 
 import mobase
 
-from ..basic_game import BasicGame
+from ..basic_game import BasicGame, replace_variables
 
 
 class THPS4Game(BasicGame):
@@ -38,17 +36,15 @@ class THPS4Game(BasicGame):
             mobase.ExecutableInfo(
                 "THUG Pro Launcher",
                 QFileInfo(
-                    QDir(os.getenv("LOCALAPPDATA")).absoluteFilePath(
-                        "THUG Pro/THUGProLauncher.exe"
+                    replace_variables(
+                        "%LOCALAPPDATA%/THUG Pro/THUGProLauncher.exe", self
                     )
                 ),
             ),
             mobase.ExecutableInfo(
                 "THUG Pro",
                 QFileInfo(
-                    QDir(os.getenv("LOCALAPPDATA")).absoluteFilePath(
-                        "THUG Pro/THUGPro.exe"
-                    )
+                    replace_variables("%LOCALAPPDATA%/THUG Pro/THUGPro.exe", self)
                 ),
             ),
         ]

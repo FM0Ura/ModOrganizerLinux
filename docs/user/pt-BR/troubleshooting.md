@@ -46,7 +46,7 @@ A correção dentro do Mod Organizer continua em aberto.
 - Com o Proton o jogo abre pelo Mod Organizer, mas um save cujo nome tem acento não foi
   gravado ("Failed to create dir..."). Ainda não foi comparado com o jogo aberto pela Steam,
   sem o Mod Organizer.
-- O Script Extender precisa do `WINEDLLOVERRIDES`, em [Jogos](games.md#plugins-python).
+- O Script Extender carrega por uma DLL proxy; veja [Jogos](games.md#plugins-python).
 
 ## O navegador embutido e as suas autoridades certificadoras
 
