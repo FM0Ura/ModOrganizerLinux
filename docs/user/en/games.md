@@ -152,10 +152,8 @@ In **Settings, Plugins, BSA Packer**:
 - `create_plugins` creates the empty plugin (`.esp`/`.esl`) that makes the game load the
   archive (none for Morrowind: upstream creates no plugin for it);
 - `hide_loose_assets` hides the loose files (the folders become `....mohidden`);
-- `blacklisted_files` should list the extensions to leave out, but with the default value it
-  is not applied (an upstream defect on every platform: `ArchiveBuilderHelper.cpp` splits the
-  list on spaces while the default and the description use `;`), so those files also go into
-  the archive (and, with `hide_loose_assets`, still come back loose to their place);
+- `blacklisted_files` lists the extensions to leave out of the archive, separated by `;`
+  (`.txt;.hkx;.xml;.ini;.bk2` by default); with `hide_loose_assets`, those files stay loose;
 - `compress_archives` compresses.
 
 It is upstream's `bsapacker` plugin: on Linux the archive is written by `libbsarchpp` (on

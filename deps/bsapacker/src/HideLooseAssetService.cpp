@@ -23,7 +23,7 @@ namespace BsaPacker
 		}
 
 		// Only hide loose files that were not excluded when creating the archive (blacklisted), so might still be needed by the mod
-		QStringList blacklistExtensions = this->m_SettingsService->GetPluginSetting(SettingsService::SETTING_BLACKLISTED_FILES).toString().split(';');
+		QStringList blacklistExtensions = SettingsService::BlacklistedExtensions(*this->m_SettingsService);
 		for (auto& ext : blacklistExtensions) {
 			ext.prepend("*");
 		}
@@ -43,6 +43,9 @@ namespace BsaPacker
 
 			// Restore files with blacklisted extension to their original directories
 			QDir hiddenDir(originalDir.absolutePath() + s_HiddenExt);
+			if (blacklistExtensions.isEmpty()) {
+				continue; // An empty list of filters would match every file
+			}
 			QDirIterator iterator(hiddenDir.absolutePath(), blacklistExtensions, QDir::Files, QDirIterator::Subdirectories);
 			while (iterator.hasNext()) {
 				QString hiddenFilePath = iterator.next();

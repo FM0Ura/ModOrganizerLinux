@@ -180,12 +180,8 @@ EErrorCode Archive::read(const std::filesystem::path& fileName, bool testHashes)
     try {
       header = readHeader(m_File);
     } catch (const data_invalid_exception& e) {
-#ifdef _WIN32
-      throw data_invalid_exception(makeString("%s (filename: %s)", e.what(), fileName));
-#else
       throw data_invalid_exception(
           makeString("%s (filename: %s)", e.what(), fileName.string().c_str()));
-#endif
     }
     m_ArchiveFlags = header.archiveFlags;
     m_Type         = header.type;
@@ -699,20 +695,6 @@ EErrorCode Archive::extractDirect(File::Ptr file, std::ofstream& outFile) const
     if (result == ERROR_NONE)
       outFile.write(reinterpret_cast<char*>(buffer.get()), size);
   }
-  std::unique_ptr<char[]> inBuffer(new char[CHUNK_SIZE]);
-
-  try {
-    unsigned long sizeLeft = file->m_FileSize;
-
-    while (sizeLeft > 0) {
-      int chunkSize = (std::min)(sizeLeft, CHUNK_SIZE);
-      m_File.read(inBuffer.get(), chunkSize);
-      outFile.write(inBuffer.get(), chunkSize);
-      sizeLeft -= chunkSize;
-    }
-  } catch (const std::exception&) {
-    result = ERROR_INVALIDDATA;
-  }
   return result;
 }
 
@@ -859,6 +841,7 @@ EErrorCode Archive::extractCompressed(File::Ptr file, std::ofstream& outFile) co
     std::unique_ptr<unsigned char[]> outBuffer(new unsigned char[outSize]);
     LZ4F_decompress(dcContext, outBuffer.get(), &lzOutSize, inBuffer.get(), &lzInSize,
                     &options);
+    LZ4F_freeDecompressionContext(dcContext);
 
     outFile.write(reinterpret_cast<char*>(outBuffer.get()), outSize);
   } else {
@@ -903,6 +886,93 @@ EErrorCode Archive::extract(File::Ptr file,
   return result;
 }
 
+void Archive::readFileData(FileInfo& fileInfo)
+{
+  size_t size = static_cast<size_t>(fileInfo.file->m_FileSize);
+
+  m_File.clear();
+  m_File.seekg(fileInfo.file->m_DataOffset);
+  if (m_Type != TYPE_FALLOUT4 && m_Type != TYPE_STARFIELD &&
+      m_Type != TYPE_STARFIELD_LZ4_TEXTURE && m_Type != TYPE_FALLOUT4NG_7 &&
+      m_Type != TYPE_FALLOUT4NG_8) {
+    if (namePrefixed()) {
+      std::string fullName = readBString(m_File);
+      if (size <= fullName.length()) {
+#pragma message("report error!")
+        return;
+      }
+      size -= fullName.length() + 1;
+    }
+    if (m_Type == TYPE_SKYRIMSE && compressed(fileInfo.file)) {
+      fileInfo.file->m_UncompressedFileSize = readType<BSAULong>(m_File);
+      size -= 4;
+    }
+    if (!fileInfo.file->m_TextureChunks.size()) {
+      fileInfo.data =
+          std::make_pair(std::shared_ptr<unsigned char[]>(new unsigned char[size]),
+                         static_cast<BSAULong>(size));
+      m_File.read(reinterpret_cast<char*>(fileInfo.data.first.get()), size);
+    }
+  } else {
+    if (!fileInfo.file->m_TextureChunks.size()) {
+      if (size == 0)
+        size = fileInfo.file->m_UncompressedFileSize;
+      fileInfo.data =
+          std::make_pair(std::shared_ptr<unsigned char[]>(new unsigned char[size]),
+                         static_cast<BSAULong>(size));
+      m_File.read(reinterpret_cast<char*>(fileInfo.data.first.get()), size);
+    } else {
+      fileInfo.file->m_UncompressedFileSize = 0L;
+      BSAULong totalSize                    = 0U;
+      for (BSAUInt i = 0; i < fileInfo.file->m_TextureChunks.size(); ++i) {
+        totalSize += fileInfo.file->m_TextureChunks[i].unpackedSize;
+      }
+      char* chunkData     = new char[totalSize];
+      BSAULong currentPos = 0U;
+      for (BSAUInt i = 0; i < fileInfo.file->m_TextureChunks.size(); ++i) {
+        BSAULong length = fileInfo.file->m_TextureChunks[i].unpackedSize;
+        if (fileInfo.file->m_TextureChunks[i].packedSize > 0) {
+          char* chunk = new char[fileInfo.file->m_TextureChunks[i].packedSize];
+          m_File.read(chunk, fileInfo.file->m_TextureChunks[i].packedSize);
+          if (m_Type == TYPE_FALLOUT4 || m_Type == TYPE_STARFIELD ||
+              m_Type == TYPE_FALLOUT4NG_7 || m_Type == TYPE_FALLOUT4NG_8) {
+            EErrorCode result = ERROR_NONE;
+            try {
+              std::shared_ptr<unsigned char[]> unpackedChunk = decompress(
+                  reinterpret_cast<unsigned char*>(chunk),
+                  fileInfo.file->m_TextureChunks[i].packedSize, result, length);
+              memcpy(chunkData + currentPos,
+                     reinterpret_cast<char*>(unpackedChunk.get()), length);
+              unpackedChunk.reset();
+            } catch (const std::exception&) {
+#pragma message("report error!")
+              continue;
+            }
+          } else {
+            char* unpackedChunk = new char[length];
+            LZ4_decompress_safe(chunk, unpackedChunk,
+                                fileInfo.file->m_TextureChunks[i].packedSize, length);
+            memcpy(chunkData + currentPos, unpackedChunk, length);
+            delete[] unpackedChunk;
+          }
+          delete[] chunk;
+          fileInfo.file->m_UncompressedFileSize += length;
+        } else {
+          char* chunk = new char[length];
+          m_File.read(chunk, length);
+          memcpy(chunkData + currentPos, chunk, length);
+          delete[] chunk;
+        }
+        currentPos += length;
+      }
+      fileInfo.file->m_FileSize = 0;
+      fileInfo.data             = std::make_pair(
+          std::shared_ptr<unsigned char[]>(reinterpret_cast<unsigned char*>(chunkData)),
+          static_cast<BSAULong>(totalSize));
+    }
+  }
+}
+
 void Archive::readFiles(std::queue<FileInfo>& queue, boost::mutex& mutex,
                         boost::interprocess::interprocess_semaphore& bufferCount,
                         boost::interprocess::interprocess_semaphore& queueFree,
@@ -914,95 +984,144 @@ void Archive::readFiles(std::queue<FileInfo>& queue, boost::mutex& mutex,
 
     FileInfo fileInfo;
     fileInfo.file = *begin;
-    size_t size   = static_cast<size_t>(fileInfo.file->m_FileSize);
-
-    m_File.seekg(fileInfo.file->m_DataOffset);
-    if (m_Type != TYPE_FALLOUT4 && m_Type != TYPE_STARFIELD &&
-        m_Type != TYPE_STARFIELD_LZ4_TEXTURE && m_Type != TYPE_FALLOUT4NG_7 &&
-        m_Type != TYPE_FALLOUT4NG_8) {
-      if (namePrefixed()) {
-        std::string fullName = readBString(m_File);
-        if (size <= fullName.length()) {
+    try {
+      readFileData(fileInfo);
+    } catch (const std::exception&) {
 #pragma message("report error!")
-          continue;
-        }
-        size -= fullName.length() + 1;
-      }
-      if (m_Type == TYPE_SKYRIMSE && compressed(fileInfo.file)) {
-        fileInfo.file->m_UncompressedFileSize = readType<BSAULong>(m_File);
-        size -= 4;
-      }
-      if (!fileInfo.file->m_TextureChunks.size()) {
-        fileInfo.data =
-            std::make_pair(std::shared_ptr<unsigned char[]>(new unsigned char[size]),
-                           static_cast<BSAULong>(size));
-        m_File.read(reinterpret_cast<char*>(fileInfo.data.first.get()), size);
-      }
-    } else {
-      if (!fileInfo.file->m_TextureChunks.size()) {
-        if (size == 0)
-          size = fileInfo.file->m_UncompressedFileSize;
-        fileInfo.data =
-            std::make_pair(std::shared_ptr<unsigned char[]>(new unsigned char[size]),
-                           static_cast<BSAULong>(size));
-        m_File.read(reinterpret_cast<char*>(fileInfo.data.first.get()), size);
-      } else {
-        fileInfo.file->m_UncompressedFileSize = 0L;
-        BSAULong totalSize                    = 0U;
-        for (BSAUInt i = 0; i < fileInfo.file->m_TextureChunks.size(); ++i) {
-          totalSize += fileInfo.file->m_TextureChunks[i].unpackedSize;
-        }
-        char* chunkData     = new char[totalSize];
-        BSAULong currentPos = 0U;
-        for (BSAUInt i = 0; i < fileInfo.file->m_TextureChunks.size(); ++i) {
-          BSAULong length = fileInfo.file->m_TextureChunks[i].unpackedSize;
-          if (fileInfo.file->m_TextureChunks[i].packedSize > 0) {
-            char* chunk = new char[fileInfo.file->m_TextureChunks[i].packedSize];
-            m_File.read(chunk, fileInfo.file->m_TextureChunks[i].packedSize);
-            if (m_Type == TYPE_FALLOUT4 || m_Type == TYPE_STARFIELD ||
-                m_Type == TYPE_FALLOUT4NG_7 || m_Type == TYPE_FALLOUT4NG_8) {
-              EErrorCode result = ERROR_NONE;
-              try {
-                std::shared_ptr<unsigned char[]> unpackedChunk = decompress(
-                    reinterpret_cast<unsigned char*>(chunk),
-                    fileInfo.file->m_TextureChunks[i].packedSize, result, length);
-                memcpy(chunkData + currentPos,
-                       reinterpret_cast<char*>(unpackedChunk.get()), length);
-                unpackedChunk.reset();
-              } catch (const std::exception&) {
-#pragma message("report error!")
-                continue;
-              }
-            } else {
-              char* unpackedChunk = new char[length];
-              LZ4_decompress_safe(chunk, unpackedChunk,
-                                  fileInfo.file->m_TextureChunks[i].packedSize, length);
-              memcpy(chunkData + currentPos, unpackedChunk, length);
-              delete[] unpackedChunk;
-            }
-            delete[] chunk;
-            fileInfo.file->m_UncompressedFileSize += length;
-          } else {
-            char* chunk = new char[length];
-            m_File.read(chunk, length);
-            memcpy(chunkData + currentPos, chunk, length);
-            delete[] chunk;
-          }
-          currentPos += length;
-        }
-        fileInfo.file->m_FileSize = 0;
-        fileInfo.data = std::make_pair(std::shared_ptr<unsigned char[]>(
-                                           reinterpret_cast<unsigned char*>(chunkData)),
-                                       static_cast<BSAULong>(totalSize));
-      }
+      // a damaged file must not end the thread, and the program with it
+      fileInfo.data = DataBuffer();
     }
 
+    // extractFiles() waits for every file, also for those without data
     {
       boost::interprocess::scoped_lock<boost::mutex> lock(mutex);
       queue.push(fileInfo);
     }
     bufferCount.post();
   }
+}
+
+void Archive::extractFileData(const std::filesystem::path& targetDirectory,
+                              FileInfo& fileInfo, bool overwrite)
+{
+  DataBuffer dataBuffer = fileInfo.data;
+  if (dataBuffer.first == nullptr) {
+    return;
+  }
+
+#ifdef _WIN32
+  std::filesystem::path targetPath = targetDirectory / fileInfo.file->getFilePath();
+#else
+  std::filesystem::path targetPath =
+      targetDirectory / nativePath(fileInfo.file->getFilePath());
+#endif
+  if (!overwrite && exists(targetPath)) {
+    return;
+  }
+
+  std::ofstream outputFile(targetPath, fstream::out | fstream::binary | fstream::trunc);
+
+  if (!outputFile.is_open()) {
+#pragma message("report error!")
+    return;
+    // return ERROR_ACCESSFAILED;
+  }
+
+  if (m_Type != TYPE_FALLOUT4 && m_Type != TYPE_STARFIELD &&
+      m_Type != TYPE_STARFIELD_LZ4_TEXTURE && m_Type != TYPE_FALLOUT4NG_7 &&
+      m_Type != TYPE_FALLOUT4NG_8) {
+    // BSA extraction
+    if (compressed(fileInfo.file)) {
+      // Decompress data
+      if (m_Type != TYPE_SKYRIMSE) {
+        // Oblivion - Skyrim LE use gzip compression
+        EErrorCode result = ERROR_NONE;
+        try {
+          BSAULong length = 0UL;
+          std::shared_ptr<unsigned char[]> buffer =
+              decompress(dataBuffer.first.get(), dataBuffer.second, result, length);
+          if (buffer.get() != nullptr) {
+            outputFile.write(reinterpret_cast<char*>(buffer.get()), length);
+            buffer.reset();
+          }
+        } catch (const std::exception&) {
+#pragma message("report error!")
+          dataBuffer.first.reset();
+          fileInfo.data.first.reset();
+          return;
+        }
+      } else {
+        // Skyrim SE uses LZ4 Frame compression
+        if (!fileInfo.file->m_TextureChunks.size()) {
+          char* outBuffer = new char[fileInfo.file->m_UncompressedFileSize];
+
+          LZ4F_decompressionContext_t dcContext = nullptr;
+          LZ4F_decompressOptions_t options      = {};
+          LZ4F_createDecompressionContext(&dcContext, LZ4F_VERSION);
+          size_t outSize = fileInfo.file->m_UncompressedFileSize;
+          size_t inSize  = dataBuffer.second;
+
+          LZ4F_decompress(dcContext, outBuffer, &outSize, dataBuffer.first.get(),
+                          &inSize, &options);
+          outputFile.write(outBuffer, fileInfo.file->m_UncompressedFileSize);
+          LZ4F_freeDecompressionContext(dcContext);
+          delete[] outBuffer;
+        }
+      }
+    } else {
+      // No compression - just write the data.
+      outputFile.write(reinterpret_cast<char*>(dataBuffer.first.get()),
+                       dataBuffer.second);
+    }
+  } else {
+    // BA2 format
+    if (fileInfo.file->m_TextureChunks.size()) {
+      // Texture stream format - requires building the header data for the DDS file
+      bool isDX10                              = false;
+      DirectX::DDS_HEADER_DXT10 DX10HeaderData = {};
+      DirectX::DDS_HEADER DDSHeaderData =
+          getDDSHeader(fileInfo.file, DX10HeaderData, isDX10);
+
+      outputFile.write("DDS ", 4);
+      char* DDSHeader = new char[sizeof(DDSHeaderData)];
+      memcpy(DDSHeader, &DDSHeaderData, sizeof(DDSHeaderData));
+      outputFile.write(DDSHeader, sizeof(DDSHeaderData));
+      delete[] DDSHeader;
+
+      if (isDX10) {
+        // This format requires DX10 header info
+        getDX10Header(DX10HeaderData, fileInfo.file, DDSHeaderData);
+
+        char* DX10Header = new char[sizeof(DX10HeaderData)];
+        memcpy(DX10Header, &DX10HeaderData, sizeof(DX10HeaderData));
+        outputFile.write(DX10Header, sizeof(DX10HeaderData));
+        delete[] DX10Header;
+      }
+    }
+
+    EErrorCode result = ERROR_NONE;
+    try {
+      if (fileInfo.file->m_FileSize > 0 && !fileInfo.file->m_TextureChunks.size()) {
+        BSAULong length = fileInfo.file->m_UncompressedFileSize;
+        std::shared_ptr<unsigned char[]> buffer =
+            decompress(dataBuffer.first.get(), dataBuffer.second, result, length);
+        if (buffer.get() != nullptr) {
+          outputFile.write(reinterpret_cast<char*>(buffer.get()), length);
+          buffer.reset();
+        }
+      } else {
+        outputFile.write(reinterpret_cast<char*>(dataBuffer.first.get()),
+                         dataBuffer.second);
+      }
+    } catch (const std::exception&) {
+#pragma message("report error!")
+      dataBuffer.first.reset();
+      fileInfo.data.first.reset();
+      return;
+    }
+  }
+  dataBuffer.first.reset();
+  fileInfo.data.first.reset();
 }
 
 void Archive::extractFiles(const std::filesystem::path& targetDirectory,
@@ -1027,122 +1146,11 @@ void Archive::extractFiles(const std::filesystem::path& targetDirectory,
     }
     queueFree.post();
 
-    DataBuffer dataBuffer = fileInfo.data;
-
-#ifdef _WIN32
-    std::filesystem::path targetPath = targetDirectory / fileInfo.file->getFilePath();
-#else
-    std::filesystem::path targetPath =
-        targetDirectory / nativePath(fileInfo.file->getFilePath());
-#endif
-    if (!overwrite && exists(targetPath)) {
-      continue;
-    }
-
-    std::ofstream outputFile(targetPath,
-                             fstream::out | fstream::binary | fstream::trunc);
-
-    if (!outputFile.is_open()) {
+    try {
+      extractFileData(targetDirectory, fileInfo, overwrite);
+    } catch (const std::exception&) {
 #pragma message("report error!")
-      continue;
-      // return ERROR_ACCESSFAILED;
     }
-
-    if (m_Type != TYPE_FALLOUT4 && m_Type != TYPE_STARFIELD &&
-        m_Type != TYPE_STARFIELD_LZ4_TEXTURE && m_Type != TYPE_FALLOUT4NG_7 &&
-        m_Type != TYPE_FALLOUT4NG_8) {
-      // BSA extraction
-      if (compressed(fileInfo.file)) {
-        // Decompress data
-        if (m_Type != TYPE_SKYRIMSE) {
-          // Oblivion - Skyrim LE use gzip compression
-          EErrorCode result = ERROR_NONE;
-          try {
-            BSAULong length = 0UL;
-            std::shared_ptr<unsigned char[]> buffer =
-                decompress(dataBuffer.first.get(), dataBuffer.second, result, length);
-            if (buffer.get() != nullptr) {
-              outputFile.write(reinterpret_cast<char*>(buffer.get()), length);
-              buffer.reset();
-            }
-          } catch (const std::exception&) {
-#pragma message("report error!")
-            dataBuffer.first.reset();
-            fileInfo.data.first.reset();
-            continue;
-          }
-        } else {
-          // Skyrim SE uses LZ4 Frame compression
-          if (!fileInfo.file->m_TextureChunks.size()) {
-            char* outBuffer = new char[fileInfo.file->m_UncompressedFileSize];
-
-            LZ4F_decompressionContext_t dcContext = nullptr;
-            LZ4F_decompressOptions_t options      = {};
-            LZ4F_createDecompressionContext(&dcContext, LZ4F_VERSION);
-            size_t outSize = fileInfo.file->m_UncompressedFileSize;
-            size_t inSize  = dataBuffer.second;
-
-            LZ4F_decompress(dcContext, outBuffer, &outSize, dataBuffer.first.get(),
-                            &inSize, &options);
-            outputFile.write(outBuffer, fileInfo.file->m_UncompressedFileSize);
-            LZ4F_freeDecompressionContext(dcContext);
-            delete[] outBuffer;
-          }
-        }
-      } else {
-        // No compression - just write the data.
-        outputFile.write(reinterpret_cast<char*>(dataBuffer.first.get()),
-                         dataBuffer.second);
-      }
-    } else {
-      // BA2 format
-      if (fileInfo.file->m_TextureChunks.size()) {
-        // Texture stream format - requires building the header data for the DDS file
-        bool isDX10                              = false;
-        DirectX::DDS_HEADER_DXT10 DX10HeaderData = {};
-        DirectX::DDS_HEADER DDSHeaderData =
-            getDDSHeader(fileInfo.file, DX10HeaderData, isDX10);
-
-        outputFile.write("DDS ", 4);
-        char* DDSHeader = new char[sizeof(DDSHeaderData)];
-        memcpy(DDSHeader, &DDSHeaderData, sizeof(DDSHeaderData));
-        outputFile.write(DDSHeader, sizeof(DDSHeaderData));
-        delete[] DDSHeader;
-
-        if (isDX10) {
-          // This format requires DX10 header info
-          getDX10Header(DX10HeaderData, fileInfo.file, DDSHeaderData);
-
-          char* DX10Header = new char[sizeof(DX10HeaderData)];
-          memcpy(DX10Header, &DX10HeaderData, sizeof(DX10HeaderData));
-          outputFile.write(DX10Header, sizeof(DX10HeaderData));
-          delete[] DX10Header;
-        }
-      }
-
-      EErrorCode result = ERROR_NONE;
-      try {
-        if (fileInfo.file->m_FileSize > 0 && !fileInfo.file->m_TextureChunks.size()) {
-          BSAULong length = fileInfo.file->m_UncompressedFileSize;
-          std::shared_ptr<unsigned char[]> buffer =
-              decompress(dataBuffer.first.get(), dataBuffer.second, result, length);
-          if (buffer.get() != nullptr) {
-            outputFile.write(reinterpret_cast<char*>(buffer.get()), length);
-            buffer.reset();
-          }
-        } else {
-          outputFile.write(reinterpret_cast<char*>(dataBuffer.first.get()),
-                           dataBuffer.second);
-        }
-      } catch (const std::exception&) {
-#pragma message("report error!")
-        dataBuffer.first.reset();
-        fileInfo.data.first.reset();
-        continue;
-      }
-    }
-    dataBuffer.first.reset();
-    fileInfo.data.first.reset();
   }
 }
 
@@ -1167,6 +1175,9 @@ EErrorCode Archive::extractAll(
 
   std::vector<File::Ptr> fileList;
   m_RootFolder->collectFiles(fileList);
+  if (fileList.empty()) {
+    return ERROR_NONE;
+  }
   std::sort(fileList.begin(), fileList.end(), ByOffset);
   m_File.seekg((*(fileList.begin()))->m_DataOffset);
 
