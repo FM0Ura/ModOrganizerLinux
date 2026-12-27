@@ -25,6 +25,10 @@
 #   modes.zip               Unix permissions (see test_archive.cpp): exec.sh 0755,
 #                           private.txt 0600, readonly.txt 0444, suid.bin 04755,
 #                           sticky.txt 01777, a FIFO entry, bin/ 0700, open/ 01777
+#   traversal.zip           entries whose path leaves the destination, which must not be
+#                           extracted: ../escape-rel.txt, /tmp/mo2-archive-escape-abs.txt,
+#                           sub/../../escape-deep.txt; and valid ones: ok/../ok.txt = "ok",
+#                           good/file.txt = "good"
 #
 # 7-Zip uses a random salt for password.7z, so regenerating it changes its bytes (the
 # other files are reproducible).
@@ -89,4 +93,13 @@ with zipfile.ZipFile(f"{here}/modes.zip", "w", zipfile.ZIP_DEFLATED) as z:
     add("fifo", 0o010644)
     add("bin/", 0o040700, b"")
     add("open/", 0o041777, b"")
+
+# names are written as given (zipfile does not sanitize them)
+write("traversal.zip", [
+    ("../escape-rel.txt", b"escape"),
+    ("/tmp/mo2-archive-escape-abs.txt", b"escape"),
+    ("sub/../../escape-deep.txt", b"escape"),
+    ("ok/../ok.txt", b"ok"),
+    ("good/file.txt", b"good"),
+])
 PY

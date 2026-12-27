@@ -112,6 +112,8 @@ private:
 
   bool m_InstallerUsed;
   QString m_Url;
+  // where the core extracted the files of the installer (fomodExtractionRoot())
+  QString m_ExtractionRoot;
 
   // the choices of the current installation (from the dialog or replayed) and its
   // file key, written to the settings of the new mod when the installation succeeds

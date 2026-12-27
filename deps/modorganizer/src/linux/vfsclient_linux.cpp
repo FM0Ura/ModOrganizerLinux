@@ -30,7 +30,9 @@ struct VfsClient::State
   bool exited          = false;
   bool broken          = false;
   bool busy            = false;
+  bool leave           = false;
   int exitCode         = 0;
+  RemoteHelper remote;
   QString exitText;
   QEventLoop* loop = nullptr;
   std::function<void()> unmounted;
@@ -146,11 +148,15 @@ VfsClient::~VfsClient()
 
   s.process.closeWriteChannel();
 
-  if (!s.process.waitForFinished(static_cast<int>(ExitTimeout.count()))) {
+  if (s.leave || !s.process.waitForFinished(static_cast<int>(ExitTimeout.count()))) {
     // QProcess would kill it when destroyed; it is left running instead and ends by
     // itself when its watched process groups have ended (the object is not freed so
     // that it is not killed either)
-    log::warn("mo2-vfs is still running, left to end by itself");
+    if (s.leave) {
+      log::info("mo2-vfs is left running until the programs that use it end");
+    } else {
+      log::warn("mo2-vfs is still running, left to end by itself");
+    }
     s.process.disconnect();
     s.process.setParent(nullptr);
     (void)m_state.release();
@@ -184,6 +190,16 @@ void VfsClient::kill()
   if (!s.process.waitForFinished(static_cast<int>(ExitTimeout.count()))) {
     log::error("mo2-vfs did not end after SIGKILL");
   }
+}
+
+VfsClient::RemoteHelper VfsClient::remoteHelper() const
+{
+  return m_state->remote;
+}
+
+void VfsClient::leaveRunning()
+{
+  m_state->leave = true;
 }
 
 void VfsClient::setExitedHandler(std::function<void(QString, QString)> f)
@@ -322,7 +338,11 @@ void VfsClient::onLine(const QByteArray& line)
   const auto name  = event.value("event").toString();
 
   if (name == "hello") {
-    s.hello = true;
+    s.hello        = true;
+    const auto pid = event.value("pid").toInteger();
+    if (pid > 0 && pid != s.process.processId()) {
+      s.remote = {pid, event.value("start_time").toInteger()};
+    }
   } else if (name == "unmounted" && !s.expectUnmounted) {
     if (s.unmounted) {
       s.unmounted();
