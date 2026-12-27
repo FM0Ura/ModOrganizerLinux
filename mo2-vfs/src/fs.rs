@@ -1,6 +1,7 @@
 //! The `fuser::Filesystem` implementation: inode -> node -> real file.
 
 use crate::inodes::Inodes;
+use crate::io_modes::{Conflict, IoModes, RealFile};
 use crate::layer::Layers;
 use crate::name::{Key, fold, fold_path};
 use crate::ops;
@@ -65,9 +66,8 @@ pub struct VfsShared {
     /// What the real file looked like at the last open of each inode (see `do_open`).
     stamps: Mutex<HashMap<u64, Stamp>>,
     pub handles: Mutex<HashMap<u64, Arc<OwnedFd>>>,
-    /// Kernel passthrough backing ids, alive as long as their file handle.
-    /// The kernel I/O mode of every inode with open files (see `IoMode`).
-    io_modes: Mutex<HashMap<u64, IoMode>>,
+    /// The kernel I/O mode of every inode with open files.
+    io_modes: IoModes<Arc<BackingId>>,
     next_fh: AtomicU64,
     /// False once passthrough was found unavailable (or never requested).
     pub passthrough: AtomicBool,
@@ -141,25 +141,6 @@ struct Listing {
     entries: Vec<(u64, FileType, OsString)>,
 }
 
-/// How the kernel does I/O on an inode's open files. With FUSE passthrough the kernel
-/// allows, per inode, either cached opens (served by this daemon, through the page cache) or
-/// passthrough opens that all share one backing file, never both at once (a mismatch fails
-/// the open with EIO). Counted from the open/create replies to `release`; `release` arrives
-/// after the kernel has let go of the file, so the count can only be late, and a late count
-/// at worst reuses a backing the kernel no longer holds, which it accepts.
-enum IoMode {
-    /// Open files served by the daemon.
-    Cached(usize),
-    Passthrough {
-        backing: Arc<BackingId>,
-        /// Device and inode of the backing file.
-        file: (u64, u64),
-        /// The backing file is open for writing too.
-        writable: bool,
-        open: usize,
-    },
-}
-
 /// Identity and change times of a real file: equal stamps mean the content the kernel
 /// cached at one open is still the content at the next.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,7 +148,7 @@ struct Stamp([i64; 7]);
 
 impl Stamp {
     /// Device and inode.
-    fn file(&self) -> (u64, u64) {
+    fn file(&self) -> RealFile {
         (self.0[0] as u64, self.0[1] as u64)
     }
 
@@ -284,7 +265,7 @@ impl Vfs {
                 listings: Mutex::new(HashMap::new()),
                 stamps: Mutex::new(HashMap::new()),
                 handles: Mutex::new(HashMap::new()),
-                io_modes: Mutex::new(HashMap::new()),
+                io_modes: IoModes::new(),
                 next_fh: AtomicU64::new(1),
                 passthrough: AtomicBool::new(passthrough),
                 passthrough_refused: AtomicBool::new(false),
@@ -514,47 +495,19 @@ impl Vfs {
             }
             None => false,
         };
-        let backing = {
-            let mut modes = self.shared.io_modes.lock();
-            match modes.get_mut(&ino) {
-                Some(IoMode::Cached(open)) => {
-                    *open += 1;
-                    None
+        let backing = self
+            .shared
+            .io_modes
+            .open(ino, stamp.map(|s| s.file()), writable, || {
+                if writable
+                    || !self.shared.options.try_passthrough
+                    || !self.shared.passthrough.load(Ordering::Relaxed)
+                {
+                    return None;
                 }
-                Some(IoMode::Passthrough {
-                    backing,
-                    file,
-                    writable: backing_writable,
-                    open,
-                }) => {
-                    // The kernel needs this open to use the same backing file. Refused when
-                    // the name now leads to another real file (an update while the old one
-                    // is open) or when writing through a read-only backing file.
-                    if stamp.map(|s| s.file()) != Some(*file) || (writable && !*backing_writable) {
-                        return Err(Errno::ETXTBSY);
-                    }
-                    *open += 1;
-                    Some(backing.clone())
-                }
-                None => {
-                    let mode = if !writable
-                        && self.shared.options.try_passthrough
-                        && self.shared.passthrough.load(Ordering::Relaxed)
-                    {
-                        self.new_backing(reply, &fd, &layers, &origin, stamp)
-                    } else {
-                        None
-                    };
-                    let mode = mode.unwrap_or(IoMode::Cached(1));
-                    let backing = match &mode {
-                        IoMode::Passthrough { backing, .. } => Some(backing.clone()),
-                        IoMode::Cached(_) => None,
-                    };
-                    modes.insert(ino, mode);
-                    backing
-                }
-            }
-        };
+                self.new_backing(reply, &fd, &layers, &origin, stamp)
+            })
+            .map_err(|Conflict| Errno::ETXTBSY)?;
         // The kernel accepts no page cache flag with passthrough (there is no page cache).
         if backing.is_some() {
             keep_cache = false;
@@ -575,7 +528,7 @@ impl Vfs {
         layers: &Layers,
         origin: &Origin,
         stamp: Option<Stamp>,
-    ) -> Option<IoMode> {
+    ) -> Option<(Arc<BackingId>, RealFile, bool)> {
         let file = stamp?.file();
         let rw = layers.list.get(origin.layer).and_then(|layer| {
             let rw = rustix::fs::openat(
@@ -595,12 +548,7 @@ impl Vfs {
             None => reply.open_backing(fd),
         };
         match result {
-            Ok(b) => Some(IoMode::Passthrough {
-                backing: Arc::new(b),
-                file,
-                writable,
-                open: 1,
-            }),
+            Ok(b) => Some((Arc::new(b), file, writable)),
             Err(e) => {
                 if self.shared.passthrough.swap(false, Ordering::Relaxed) {
                     tracing::info!(error = %e, "kernel passthrough unavailable, using pread");
@@ -610,22 +558,6 @@ impl Vfs {
                     .store(true, Ordering::Relaxed);
                 None
             }
-        }
-    }
-
-    /// One open file of `ino` less (see `IoMode`).
-    fn closed(&self, ino: u64) {
-        let mut modes = self.shared.io_modes.lock();
-        let left = match modes.get_mut(&ino) {
-            Some(IoMode::Cached(open)) | Some(IoMode::Passthrough { open, .. }) => {
-                *open = open.saturating_sub(1);
-                *open
-            }
-            None => return,
-        };
-        if left == 0 {
-            // The last user of the backing id: dropping it closes it in the kernel.
-            modes.remove(&ino);
         }
     }
 
@@ -721,10 +653,7 @@ impl Vfs {
             // kernel would refuse to mix the two.
             let key = fold_path(&tree.path_of(pid).join(name));
             if let Some(ino) = self.shared.inodes.lock().ino_of(&key.0)
-                && matches!(
-                    self.shared.io_modes.lock().get(&ino),
-                    Some(IoMode::Passthrough { .. })
-                )
+                && self.shared.io_modes.is_passthrough(ino)
             {
                 return Err(Errno::ETXTBSY);
             }
@@ -741,19 +670,11 @@ impl Vfs {
             let ino = self.shared.inodes.lock().ino_for(&key);
             Ok((ino, tree.node(id).origin.clone(), layers, fd))
         })?;
-        {
-            let mut modes = self.shared.io_modes.lock();
-            match modes.get_mut(&ino) {
-                Some(IoMode::Cached(open)) | Some(IoMode::Passthrough { open, .. }) => *open += 1,
-                None => {
-                    modes.insert(ino, IoMode::Cached(1));
-                }
-            }
-        }
+        self.shared.io_modes.created(ino);
         let attr = match self.attr_of(&layers, ino, Kind::File, &origin) {
             Ok(attr) => attr,
             Err(e) => {
-                self.closed(ino);
+                self.shared.io_modes.closed(ino);
                 return Err(e);
             }
         };
@@ -1080,7 +1001,7 @@ impl Filesystem for Vfs {
     ) {
         let fh: u64 = fh.into();
         self.shared.handles.lock().remove(&fh);
-        self.closed(ino.into());
+        self.shared.io_modes.closed(ino.into());
         reply.ok();
     }
 
