@@ -531,6 +531,33 @@ fn cleanup_with_nothing_to_do_exits_zero() {
     assert!(out.stdout.is_empty());
 }
 
+/// A line that is not UTF-8 is one bad request, not the end of stdin: the mount stays.
+#[test]
+fn non_utf8_line_is_a_bad_request() {
+    let env = Env::new();
+    let mut c = Client::start(&env);
+    let stdin = c.stdin.as_mut().unwrap();
+    stdin
+        .write_all(b"{\"op\": \"caf\xe9\"}\n")
+        .expect("write request");
+    stdin.flush().unwrap();
+    let ev = c.next_event();
+    assert_eq!(ev["code"], "bad_request", "{ev}");
+    assert_eq!(c.request(json!({"op": "status"}))["event"], "status");
+}
+
+#[test]
+fn mapping_onto_the_file_system_root_is_bad_mapping() {
+    let env = Env::new();
+    let mut c = Client::start(&env);
+    let ev = c.request(json!({"op": "mount", "mappings": [
+        {"source": env.p("modA/a.txt"), "destination": "/",
+         "is_directory": false, "create_target": false}
+    ]}));
+    assert_eq!(ev["code"], "bad_mapping", "{ev}");
+    assert_eq!(c.request(json!({"op": "status"}))["event"], "status");
+}
+
 #[test]
 fn unknown_op_is_error_not_crash() {
     let env = Env::new();

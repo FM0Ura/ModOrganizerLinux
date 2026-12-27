@@ -16,7 +16,8 @@ const POLL: Duration = Duration::from_millis(500);
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum Msg {
-    Line(String),
+    /// Raw bytes: a line that is not UTF-8 is a bad request, not the end of stdin.
+    Line(Vec<u8>),
     Eof,
     Signal(i32),
 }
@@ -173,7 +174,7 @@ fn serve() -> ExitCode {
         Err(e) => tracing::warn!(error = %e, "cannot install signal handlers"),
     }
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
+        for line in std::io::stdin().lock().split(b'\n') {
             match line {
                 Ok(l) => {
                     if tx.send(Msg::Line(l)).is_err() {
@@ -197,7 +198,7 @@ fn serve() -> ExitCode {
     loop {
         match rx.recv_timeout(POLL) {
             Ok(Msg::Line(line)) => {
-                if !line.trim().is_empty() {
+                if !line.trim_ascii().is_empty() {
                     let event = match parse_request(&line) {
                         Ok(request) => server.handle(request),
                         Err(event) => event,

@@ -115,8 +115,9 @@ impl From<SessionError> for Event {
 }
 
 /// Parses one input line; a line that is not a valid request becomes a `bad_request` event.
-pub fn parse_request(line: &str) -> Result<Request, Event> {
-    serde_json::from_str(line).map_err(|e| Event::bad_request(format!("invalid request: {e}")))
+pub fn parse_request(line: impl AsRef<[u8]>) -> Result<Request, Event> {
+    serde_json::from_slice(line.as_ref())
+        .map_err(|e| Event::bad_request(format!("invalid request: {e}")))
 }
 
 /// The mount (at most one per process), the process groups and Wine prefixes watched on its

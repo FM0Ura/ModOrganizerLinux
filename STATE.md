@@ -545,7 +545,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 
 **Fase 4 (Ecossistema)**
 - Desenho `read64`/`readWinLong` + `static_assert` para substituir o guard de CI dos saves (o guard não vê `read(v)` deduzido nem grafias raras).
-- ~~`MO2_VFS_TIMEOUT_MS` também pode alongar o timeout: limitar a 30 s~~ (resolvido na Fase 4c.2, Task 1); `mo2-vfs`: stdin não-UTF-8 tratado como EOF, ~~`println!` do modo de limpeza entra em pânico com EPIPE~~ (resolvido na Fase 3), validar destino "/" em mapeamento de arquivo (hoje `expect()`), mapeamento de arquivo ignora sufixos de skip.
+- ~~`MO2_VFS_TIMEOUT_MS` também pode alongar o timeout: limitar a 30 s~~ (resolvido na Fase 4c.2, Task 1); `mo2-vfs`: ~~stdin não-UTF-8 tratado como EOF~~ (resolvido em 2026-12-26: a linha vira um erro `bad_request`), ~~`println!` do modo de limpeza entra em pânico com EPIPE~~ (resolvido na Fase 3), ~~validar destino "/" em mapeamento de arquivo (hoje `expect()`)~~ (resolvido em 2026-12-26: erro `bad_mapping`, também para pastas), mapeamento de arquivo ignora sufixos de skip.
 - ~~`plugin_python`: `cmake_common` exige Python 3.13 exato; ramo `pylupdate6.exe`.~~ Resolvido na Fase 4d.1 (Task 1: no Linux a versão vem do Python do sistema e `pyuic6`/`pylupdate6` vêm do `PATH`).
 - ~~Credenciais via keyring~~ (Fase 4a); ~~mensagem amigável quando o MO2 foi aberto como root antes (`/tmp/qipc_*`)~~ (feito em 2026-12-26, branch `fix-startup-messages`: a mensagem lista os arquivos e os donos; o MO2 não os apaga).
 - Lixeira por ponto de montagem (`.Trash-$uid`).
