@@ -545,7 +545,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 - ~~`MO2_VFS_TIMEOUT_MS` também pode alongar o timeout: limitar a 30 s~~ (resolvido na Fase 4c.2, Task 1); `mo2-vfs`: stdin não-UTF-8 tratado como EOF, ~~`println!` do modo de limpeza entra em pânico com EPIPE~~ (resolvido na Fase 3), validar destino "/" em mapeamento de arquivo (hoje `expect()`), mapeamento de arquivo ignora sufixos de skip.
 - ~~`plugin_python`: `cmake_common` exige Python 3.13 exato; ramo `pylupdate6.exe`.~~ Resolvido na Fase 4d.1 (Task 1: no Linux a versão vem do Python do sistema e `pyuic6`/`pylupdate6` vêm do `PATH`).
 - ~~Credenciais via keyring~~ (Fase 4a); mensagem amigável quando o MO2 foi aberto como root antes (`/tmp/qipc_*`).
-- Lixeira por ponto de montagem (`.Trash-$uid`).
+- ~~Lixeira por ponto de montagem (`.Trash-$uid`).~~ Feito em 2026-12-26 (branch `fix-trash-other-disks`, teste `ShellDelete.RecycleOnAnotherFileSystem`): num disco diferente do `~/.local/share` a exclusão falhava; o `.Trash` compartilhado, criado pelo administrador, não é usado.
 - Escrita de INI atômica e respeitando a codificação do arquivo; leitor de INI tratando seções repetidas como o Windows (o `#` não é comentário, como no Windows).
 - Texto do aviso da Fase 3 em inglês no código-fonte (traduções).
 - Reportar ao upstream os bugs do `bsatk` (extração duplicada, `writeData` invertido, `%s` com path).

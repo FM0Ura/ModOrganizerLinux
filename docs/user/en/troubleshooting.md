@@ -69,9 +69,9 @@ To point them elsewhere, set `DOTNET_ROOT` in the executable's **Environment** f
 - Pandora (window with two title bars, mouse offset) and BodySlide (black preview) have
   glitches on a 4K screen with scaling 2.7 on KDE; not diagnosed.
 - NieR:Automata mods always go through the manual installer.
-- "Remove mod" and "remove download" send files to the trash only when the instance is on
-  the same filesystem as `~/.local/share/Trash`; otherwise the operation fails safely with
-  "failed to delete" and nothing is deleted.
+- "Remove mod" and "remove download" on another disk use the trash of that disk
+  (`.Trash-<uid>` at its top directory). If Mod Organizer cannot create it there, the
+  operation fails safely with "failed to delete" and nothing is deleted.
 - RAR extraction was verified by hand only.
 - The FNIS check works for Skyrim (LE) only, as upstream; it is inactive for Skyrim SE. The
   basic diagnostics have no NTFS attribute check on Linux.

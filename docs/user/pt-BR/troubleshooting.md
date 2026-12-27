@@ -72,9 +72,9 @@ campo **Environment** do executável (grupo Proton).
 - Pandora (janela com duas barras de título, mouse deslocado) e BodySlide (prévia preta)
   têm falhas numa tela 4K com escala 2,7 no KDE; não diagnosticadas.
 - Os mods do NieR:Automata sempre passam pelo instalador manual.
-- "Remove mod" e "remove download" enviam arquivos para a lixeira só quando a instância está
-  no mesmo sistema de arquivos que `~/.local/share/Trash`; em outro disco a operação falha
-  com segurança ("failed to delete") e nada é apagado.
+- "Remove mod" e "remove download" em outro disco usam a lixeira desse disco
+  (`.Trash-<uid>` na pasta raiz dele). Se o Mod Organizer não puder criá-la ali, a operação
+  falha com segurança ("failed to delete") e nada é apagado.
 - A extração de RAR foi verificada só à mão.
 - A verificação do FNIS funciona só para o Skyrim (LE), como no upstream; fica inativa no
   Skyrim SE. O `diagnose_basic` não tem a verificação de atributos NTFS no Linux.

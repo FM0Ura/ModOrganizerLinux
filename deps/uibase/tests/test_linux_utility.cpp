@@ -8,6 +8,9 @@
 #include <cstring>
 #include <optional>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <QBuffer>
 #include <QByteArray>
 #include <QDir>
@@ -200,6 +203,64 @@ TEST(ShellDelete, RecycleMissingFileFails)
   errno = 0;
   EXPECT_FALSE(shellDelete({tmp.filePath("missing")}, true));
   EXPECT_EQ(errno, ENOENT);
+}
+
+// a file on another file system than the home trash goes to the trash of that file
+// system, $topdir/.Trash-$uid, with a path relative to it
+TEST(ShellDelete, RecycleOnAnotherFileSystem)
+{
+  QTemporaryDir home;
+  QTemporaryDir other("/dev/shm/mo2-trash-XXXXXX");
+  struct stat homeStat, otherStat, topStat;
+  if (!home.isValid() || !other.isValid() ||
+      ::stat(qPrintable(home.path()), &homeStat) != 0 ||
+      ::stat(qPrintable(other.path()), &otherStat) != 0 ||
+      ::stat("/dev/shm", &topStat) != 0 || homeStat.st_dev == otherStat.st_dev ||
+      topStat.st_dev != otherStat.st_dev) {
+    GTEST_SKIP() << "/dev/shm is not another file system";
+  }
+  ScopedEnv data("XDG_DATA_HOME", home.filePath("data"));
+
+  // unique: the trash may be used by others
+  const QString unique = QFileInfo(other.path()).fileName();
+  const QString name   = unique + " file.txt";
+  const QString trash  = "/dev/shm/.Trash-" + QString::number(::getuid());
+  const bool existed   = QFileInfo::exists(trash);
+  writeFile(other.filePath(name), "trash me");
+
+  EXPECT_TRUE(shellDelete({other.filePath(name)}, true)) << std::strerror(errno);
+  EXPECT_FALSE(QFileInfo::exists(other.filePath(name)));
+  EXPECT_FALSE(QFileInfo::exists(home.filePath("data/Trash/files/" + name)));
+  EXPECT_EQ(readFile(trash + "/files/" + name), "trash me");
+  EXPECT_TRUE(readFile(trash + "/info/" + name + ".trashinfo")
+                  .contains("\nPath=" + unique.toUtf8() + "/" + unique.toUtf8() +
+                            "%20file.txt\n"));
+
+  struct stat st;
+  if (::lstat(qPrintable(trash), &st) == 0 && !existed) {
+    EXPECT_EQ(st.st_mode & 07777, 0700u);
+  }
+
+  QFile::remove(trash + "/files/" + name);
+  QFile::remove(trash + "/info/" + name + ".trashinfo");
+
+  // a file in the top directory itself
+  const QString top = "/dev/shm/" + unique + ".top";
+  writeFile(top, "top");
+  EXPECT_TRUE(shellDelete({top}, true)) << std::strerror(errno);
+  EXPECT_FALSE(QFileInfo::exists(top));
+  EXPECT_TRUE(readFile(trash + "/info/" + unique + ".top.trashinfo")
+                  .contains("\nPath=" + unique.toUtf8() + ".top\n"));
+  QFile::remove(top);
+  QFile::remove(trash + "/files/" + unique + ".top");
+  QFile::remove(trash + "/info/" + unique + ".top.trashinfo");
+
+  if (!existed) {
+    // only removes empty directories
+    QDir().rmdir(trash + "/files");
+    QDir().rmdir(trash + "/info");
+    QDir().rmdir(trash);
+  }
 }
 
 TEST(ShellDelete, RecycleWithTrailingSlash)
@@ -591,9 +652,10 @@ void patchPngSize(QByteArray& pe, int index, std::uint32_t size)
 // size of the `i`-th ICONDIRENTRY of an .ico
 std::uint32_t icoEntrySize(const QByteArray& ico, int i)
 {
-  const auto* p = reinterpret_cast<const unsigned char*>(ico.constData()) + 6 + 16 * i + 8;
-  return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) |
-         (std::uint32_t(p[3]) << 24);
+  const auto* p =
+      reinterpret_cast<const unsigned char*>(ico.constData()) + 6 + 16 * i + 8;
+  return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+         (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
 }
 
 }  // namespace

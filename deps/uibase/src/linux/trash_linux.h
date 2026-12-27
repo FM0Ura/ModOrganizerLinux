@@ -13,10 +13,10 @@ namespace MOBase::details
 // home trash, $XDG_DATA_HOME/Trash, writing its .trashinfo file; name collisions in
 // Trash/files get a ".N" suffix, like GLib does
 //
-// only the home trash is supported: a file on another file system than
-// $XDG_DATA_HOME is not moved (the per-mount $topdir/.Trash-$uid directories are not
-// implemented) and the call fails with EXDEV instead of deleting it permanently, so the
-// caller can decide what to do
+// a file on another file system than $XDG_DATA_HOME goes to the trash of that file
+// system, $topdir/.Trash-$uid (a $topdir/.Trash made by the administrator is not used);
+// when it can't be created the call fails instead of deleting the file permanently, so
+// the caller can decide what to do
 //
 // returns false and sets errno on failure
 bool moveToTrash(const QString& path);
