@@ -3,11 +3,12 @@
 #include "instancemanager.h"
 #include "loglist.h"
 #include "messagedialog.h"
+#include "modlists/importreview.h"
+#include "modllink.h"
 #include "multiprocess.h"
 #include "organizercore.h"
 #include "pluginpaths.h"
 #include "shared/appconfig.h"
-#include "modlists/importreview.h"
 #include "shared/util.h"
 #include <QFileInfo>
 #include <log.h>
@@ -175,6 +176,8 @@ std::optional<int> CommandLine::process(const std::wstring& line)
         // not a shortcut, try a link
         if (isNxmLink(qs)) {
           m_nxmLink = qs;
+        } else if (ModlLink::isModlLink(qs)) {
+          m_modlLink = qs;
         } else if (modlists::isMo2ListPath(qs) && QFileInfo(qs).isFile()) {
           // a .mo2list opened from the file manager; absolute because the primary
           // instance may have another working directory
@@ -209,6 +212,8 @@ bool CommandLine::forwardToPrimary(MOMultiProcess& multiProcess)
     multiProcess.sendMessage(m_shortcut.toString());
   } else if (m_nxmLink) {
     multiProcess.sendMessage(*m_nxmLink);
+  } else if (m_modlLink) {
+    multiProcess.sendMessage(*m_modlLink);
   } else if (m_mo2list) {
     multiProcess.sendMessage(*m_mo2list);
   } else if (m_command && m_command->canForwardToPrimary()) {
@@ -290,6 +295,8 @@ std::optional<int> CommandLine::runPostOrganizer(OrganizerCore& core)
   } else if (m_nxmLink) {
     log::debug("starting download from command line: {}", *m_nxmLink);
     core.downloadRequestedNXM(*m_nxmLink);
+  } else if (m_modlLink) {
+    core.downloadRequestedMODL(*m_modlLink);
   } else if (m_executable) {
     const QString exeName = *m_executable;
     log::debug("starting {} from command line", exeName);
@@ -321,6 +328,7 @@ void CommandLine::clear()
   m_vm.clear();
   m_shortcut = {};
   m_nxmLink  = {};
+  m_modlLink = {};
   m_mo2list  = {};
 }
 

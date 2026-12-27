@@ -317,6 +317,9 @@ ProcessRunner::Results ProcessRunner::run()
     }
   }
 
+  // from the mount to the end of the wait (postRun()): a loss is told once, at the end
+  const VfsLossReport::Run vfsRun(m_core.vfsLossReport());
+
   if (m_sp.hooked) {
     // saves the profile, mounts the virtual file system, notifies the plugins, etc.;
     // false if a plugin doesn't want the program to run or the file system can't be
@@ -366,6 +369,7 @@ ProcessRunner::waitForAllUSVFSProcessesWithLock(UILocker::Reasons reason)
     return ForceUnlocked;
   }
 
+  const VfsLossReport::Run vfsRun(m_core.vfsLossReport());
   auto r = Error;
 
   for (;;) {

@@ -5,12 +5,18 @@
 
 #include <gtest/gtest.h>
 
+#include <uibase/report.h>
 #include <uibase/tutorialcontrol.h>
 #include <uibase/tutorialmanager.h>
 
 #include <QApplication>
+#include <QEventLoop>
+#include <QMainWindow>
 #include <QTabWidget>
+#include <QTimer>
 #include <QWidget>
+
+#include <memory>
 
 using MOBase::TutorialControl;
 
@@ -62,4 +68,37 @@ TEST_F(TutorialControlTest, WaitForOpenTabAfterFinishDoesNotCrash)
   TutorialControl control(&window, "test");
   control.finish();
   EXPECT_FALSE(control.waitForTabOpen("tabs", "page"));
+}
+
+// offscreen nobody can answer a dialog: `ModOrganizer run` would never end after an
+// error
+TEST(ReportError, DoesNotWaitWithoutAScreen)
+{
+  if (QGuiApplication::platformName() != "offscreen") {
+    GTEST_SKIP() << "there is a screen";
+  }
+
+  for (const bool mainWindow : {false, true}) {
+    std::unique_ptr<QMainWindow> window;
+    if (mainWindow) {
+      window = std::make_unique<QMainWindow>();
+    }
+
+    // closes the dialog of a failed test
+    bool dialog = false;
+    QTimer::singleShot(200, qApp, [&] {
+      if (auto* w = QApplication::activeModalWidget()) {
+        dialog = true;
+        w->close();
+      }
+    });
+
+    MOBase::reportError("nobody reads this");
+    EXPECT_FALSE(dialog) << "main window: " << mainWindow;
+
+    // the timer refers to this scope
+    QEventLoop loop;
+    QTimer::singleShot(250, &loop, &QEventLoop::quit);
+    loop.exec();
+  }
 }
