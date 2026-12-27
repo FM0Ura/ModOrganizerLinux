@@ -97,8 +97,10 @@ TEST(LinuxIniFile, Encodings)
 {
   EXPECT_EQ(IniFile::parse("\xef\xbb\xbf[s]\na=\xc3\xa9\n").value("s", "a"),
             QString::fromUtf8("\xc3\xa9"));
-  // invalid UTF-8 is Latin-1
+  // invalid UTF-8 is Windows-1252, also when the last character is an incomplete one
   EXPECT_EQ(IniFile::parse("[s]\na=\xe9\n").value("s", "a"), QString(QChar(0xe9)));
+  EXPECT_EQ(IniFile::parse("[s]\na=\x92\n").value("s", "a"), QString(QChar(0x2019)));
+  EXPECT_EQ(IniFile::parse("[s]\na=\xe9").value("s", "a"), QString(QChar(0xe9)));
   // UTF-16LE with a BOM
   const QByteArray u16("\xff\xfe[\0s\0]\0\n\0a\0=\0\x31\0", 16);
   EXPECT_EQ(IniFile::parse(u16).value("s", "a"), QString("1"));

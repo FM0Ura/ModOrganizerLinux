@@ -1,10 +1,10 @@
 // Reader of INI files with the semantics of GetPrivateProfileString(), see
 // uibase/linux/inifile.h.
 
+#include "iniencoding_linux.h"
 #include <uibase/linux/inifile.h>
 
 #include <QFile>
-#include <QStringDecoder>
 
 #include <algorithm>
 #include <cerrno>
@@ -15,26 +15,6 @@ namespace MOBase::linux
 
 namespace
 {
-
-  QString decodeIni(const QByteArray& data)
-  {
-    if (data.startsWith("\xff\xfe")) {
-      return QStringDecoder(QStringDecoder::Utf16LE).decode(data.mid(2));
-    }
-
-    if (data.startsWith("\xef\xbb\xbf")) {
-      return QString::fromUtf8(data.mid(3));
-    }
-
-    QStringDecoder utf8(QStringDecoder::Utf8);
-    const QString s = utf8.decode(data);
-
-    if (utf8.hasError()) {
-      return QString::fromLatin1(data);
-    }
-
-    return s;
-  }
 
   // removes one pair of matching quotes around a trimmed value
   QString unquote(const QString& value)
@@ -131,7 +111,7 @@ IniFile IniFile::parse(const QByteArray& data)
   IniFile ini;
   Section* current = nullptr;
 
-  const QString text = decodeIni(data);
+  const QString text = decodeIni(data).text;
 
   for (const auto& rawLine : text.split(u'\n')) {
     const QString line = rawLine.trimmed();

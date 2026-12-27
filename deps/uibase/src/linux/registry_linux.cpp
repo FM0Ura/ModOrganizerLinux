@@ -8,7 +8,9 @@
 // - a null key removes the whole section, a null value removes the key,
 // - every other byte of the file is preserved; new lines use the file's line ending
 //   (CRLF for new files and files without line breaks, these are Windows INI files),
-// - new text is written as UTF-8; UTF-16 files are refused (EILSEQ),
+// - the file keeps its encoding (see iniencoding_linux.h), new files are UTF-8,
+// - text that the encoding of the file doesn't have is refused (EILSEQ) without
+//   changing the file, and so are UTF-16BE files,
 // - a file without write permission for its owner is the equivalent of the read-only
 //   attribute: with a GUI, the same dialog as on Windows offers to clear it,
 // - an existing file is replaced with a rename, so that a write that fails halfway
@@ -17,6 +19,7 @@
 //   (see replaceFile()),
 // - failures return false with errno set.
 
+#include "iniencoding_linux.h"
 #include "log.h"
 #include "registry.h"
 #include "report.h"
@@ -28,7 +31,6 @@
 #include <QMessageBox>
 #include <QString>
 
-#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -46,15 +48,16 @@ namespace
 
   struct Line
   {
-    QByteArray text;        // without the line ending
-    QByteArray terminator;  // "\r\n", "\n" or "" (last line without line ending)
+    QString text;        // without the line ending
+    QString terminator;  // "\r\n", "\n" or "" (last line without line ending)
   };
 
   struct IniFile
   {
     QByteArray bom;
+    linux::IniEncoding encoding;
     std::vector<Line> lines;
-    QByteArray eol;
+    QString eol;
   };
 
   // reads the whole file; a missing file is empty
@@ -192,58 +195,59 @@ namespace
     return writeAndClose(fd, data);
   }
 
-  std::optional<IniFile> parse(QByteArray data)
+  std::optional<IniFile> parse(const QByteArray& data)
   {
-    IniFile ini;
+    const linux::IniText decoded = linux::decodeIni(data);
 
-    if (data.startsWith("\xff\xfe") || data.startsWith("\xfe\xff")) {
+    // UTF-16BE, or a file that wouldn't get its own bytes back
+    if (data.startsWith("\xfe\xff") || linux::encodeIni(decoded) != data) {
       errno = EILSEQ;
       return std::nullopt;
     }
 
-    if (data.startsWith("\xef\xbb\xbf")) {
-      ini.bom = data.left(3);
-      data.remove(0, 3);
-    }
+    const QString& text = decoded.text;
 
-    ini.eol = (data.contains("\r\n") || !data.contains('\n')) ? "\r\n" : "\n";
+    IniFile ini;
+    ini.bom      = decoded.bom;
+    ini.encoding = decoded.encoding;
+    ini.eol      = (text.contains("\r\n") || !text.contains('\n')) ? "\r\n" : "\n";
 
     qsizetype start = 0;
-    while (start < data.size()) {
-      const qsizetype nl = data.indexOf('\n', start);
+    while (start < text.size()) {
+      const qsizetype nl = text.indexOf('\n', start);
       if (nl < 0) {
-        ini.lines.push_back({data.mid(start), {}});
+        ini.lines.push_back({text.mid(start), {}});
         break;
       }
 
-      const bool cr = nl > start && data[nl - 1] == '\r';
+      const bool cr = nl > start && text[nl - 1] == '\r';
       ini.lines.push_back(
-          {data.mid(start, nl - start - (cr ? 1 : 0)), cr ? "\r\n" : "\n"});
+          {text.mid(start, nl - start - (cr ? 1 : 0)), cr ? "\r\n" : "\n"});
       start = nl + 1;
     }
 
     return ini;
   }
 
-  QByteArray serialize(const IniFile& ini)
+  // empty if the encoding of the file doesn't have one of the characters
+  std::optional<QByteArray> serialize(const IniFile& ini)
   {
-    QByteArray out = ini.bom;
+    linux::IniText out{ini.bom, ini.encoding, {}};
     for (const auto& line : ini.lines) {
-      out += line.text + line.terminator;
+      out.text += line.text + line.terminator;
     }
-    return out;
+    return linux::encodeIni(out);
   }
 
-  bool sameName(const QByteArray& a, const QString& b)
+  bool sameName(const QString& a, const QString& b)
   {
-    return QString::fromUtf8(a.trimmed()).compare(b.trimmed(), Qt::CaseInsensitive) ==
-           0;
+    return a.trimmed().compare(b.trimmed(), Qt::CaseInsensitive) == 0;
   }
 
   // section name of a "[name]" line
-  std::optional<QByteArray> sectionName(const QByteArray& line)
+  std::optional<QString> sectionName(const QString& line)
   {
-    const QByteArray t = line.trimmed();
+    const QString t = line.trimmed();
     if (!t.startsWith('[')) {
       return std::nullopt;
     }
@@ -257,9 +261,9 @@ namespace
   }
 
   // position of '=' in a "key=value" line, -1 for other lines
-  qsizetype keySeparator(const QByteArray& line)
+  qsizetype keySeparator(const QString& line)
   {
-    const QByteArray t = line.trimmed();
+    const QString t = line.trimmed();
     if (t.isEmpty() || t.startsWith(';') || t.startsWith('[')) {
       return -1;
     }
@@ -267,7 +271,7 @@ namespace
     return line.indexOf('=');
   }
 
-  void insertLine(IniFile& ini, std::size_t index, const QByteArray& text)
+  void insertLine(IniFile& ini, std::size_t index, const QString& text)
   {
     // the line before the new one may be the last one of the file, without ending
     if (index > 0 && ini.lines[index - 1].terminator.isEmpty()) {
@@ -311,8 +315,8 @@ namespace
 
     if (!first) {
       if (value) {
-        insertLine(ini, ini.lines.size(), "[" + app.toUtf8() + "]");
-        insertLine(ini, ini.lines.size(), key->toUtf8() + "=" + value->toUtf8());
+        insertLine(ini, ini.lines.size(), "[" + app + "]");
+        insertLine(ini, ini.lines.size(), *key + "=" + *value);
       }
       return;
     }
@@ -336,36 +340,44 @@ namespace
       }
 
       // keep the indentation and the existing spelling of the key
-      QByteArray existing = line.text.left(sep);
-      while (!existing.isEmpty() &&
-             std::isspace(static_cast<unsigned char>(existing[existing.size() - 1]))) {
+      QString existing = line.text.left(sep);
+      while (!existing.isEmpty() && existing.back().isSpace()) {
         existing.chop(1);
       }
 
-      line.text = existing + "=" + value->toUtf8();
+      line.text = existing + "=" + *value;
       return;
     }
 
     if (value) {
-      insertLine(ini, lastContent + 1, key->toUtf8() + "=" + value->toUtf8());
+      insertLine(ini, lastContent + 1, *key + "=" + *value);
     }
   }
 
   bool writeValue(const QByteArray& path, const QString& app, const QString* key,
                   const QString* value)
   {
-    auto data = readFile(path);
+    const auto data = readFile(path);
     if (!data) {
       return false;
     }
 
-    auto ini = parse(std::move(*data));
+    auto ini = parse(*data);
     if (!ini) {
       return false;
     }
 
     apply(*ini, app, key, value);
-    return writeFile(path, serialize(*ini));
+
+    const auto out = serialize(*ini);
+    if (!out) {
+      log::error("the encoding of '{}' can't represent the new value of '{}' in [{}]",
+                 QFile::decodeName(path), key ? *key : QString(), app);
+      errno = EILSEQ;
+      return false;
+    }
+
+    return writeFile(path, *out);
   }
 
   // whether a write failure is due to the equivalent of the read-only attribute, and

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <tuple>
 
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -27,6 +28,7 @@
 #include <QUrl>
 
 #include <uibase/errorcodes.h>
+#include <uibase/linux/inifile.h>
 #include <uibase/linux/peicon.h>
 #include <uibase/log.h>
 #include <uibase/registry.h>
@@ -34,6 +36,7 @@
 #include <uibase/utility.h>
 
 using namespace MOBase;
+using namespace Qt::StringLiterals;
 
 namespace
 {
@@ -500,6 +503,114 @@ TEST(Registry, ReadOnlyFileAndDirectory)
   EXPECT_TRUE(WriteRegistryValue(L"A", L"key", L"3", wpath.c_str()));
   ASSERT_EQ(::chmod(qPrintable(dir), 0755), 0);
   EXPECT_EQ(readFile(path), "[A]\nkey=3\n");
+}
+
+// UTF-16LE with a BOM, as Windows writes it
+QByteArray utf16(const QString& text)
+{
+  QByteArray data("\xff\xfe");
+  for (const QChar c : text) {
+    data += static_cast<char>(c.unicode() & 0xff);
+    data += static_cast<char>(c.unicode() >> 8);
+  }
+  return data;
+}
+
+QString readIniValue(const QString& path, const wchar_t* section, const wchar_t* key)
+{
+  wchar_t buffer[256];
+  const DWORD n = MOBase::linux::getPrivateProfileString(
+      section, key, L"<missing>", buffer, 256, path.toStdWString().c_str());
+  return QString::fromWCharArray(buffer, static_cast<qsizetype>(n));
+}
+
+TEST(Registry, KeepsUtf16)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("utf16.ini");
+  const auto wpath   = path.toStdWString();
+
+  writeFile(path, utf16(u"; caf\u00e9 \u0a0d\r\n[A]\r\nkey=1\r\n\r\n[B]\r\nx=1"_s));
+  ASSERT_TRUE(WriteRegistryValue(L"a", L"KEY", L"\u65e5\u672c", wpath.c_str()));
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"\u00e9", L"2", wpath.c_str()));
+  ASSERT_TRUE(WriteRegistryValue(L"B", L"y", L"3", wpath.c_str()));
+  EXPECT_EQ(readFile(path),
+            utf16(u"; caf\u00e9 \u0a0d\r\n[A]\r\nkey=\u65e5\u672c\r\n\u00e9=2\r\n"
+                  u"\r\n[B]\r\nx=1\r\ny=3\r\n"_s));
+  EXPECT_EQ(readIniValue(path, L"A", L"key"), u"\u65e5\u672c"_s);
+
+  // a file with only the BOM is one too
+  writeFile(path, utf16({}));
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"k", L"v", wpath.c_str()));
+  EXPECT_EQ(readFile(path), utf16(u"[A]\r\nk=v\r\n"_s));
+}
+
+TEST(Registry, KeepsUtf8)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("utf8.ini");
+  const auto wpath   = path.toStdWString();
+
+  // with and without a BOM
+  for (const QByteArray bom : {"\xef\xbb\xbf", ""}) {
+    writeFile(path, bom + "[A]\nname=caf\xc3\xa9\nkey=1\n");
+    ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"\u65e5", wpath.c_str()));
+    EXPECT_EQ(readFile(path), bom + "[A]\nname=caf\xc3\xa9\nkey=\xe6\x97\xa5\n");
+    EXPECT_EQ(readIniValue(path, L"A", L"key"), u"\u65e5"_s);
+  }
+}
+
+TEST(Registry, KeepsAnsi)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("ansi.ini");
+  const auto wpath   = path.toStdWString();
+
+  // 0x81 isn't assigned in Windows-1252, it must survive as well
+  writeFile(path, "; \x81\x93\xff\r\n[A]\r\ncaf\xe9=1\r\nkey=1\r\n");
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"\u00e9\u2019", wpath.c_str()));
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"CAF\u00c9", L"2", wpath.c_str()));
+
+  const QByteArray expected = "; \x81\x93\xff\r\n[A]\r\ncaf\xe9=2\r\nkey=\xe9\x92\r\n";
+  EXPECT_EQ(readFile(path), expected);
+  EXPECT_EQ(readIniValue(path, L"A", L"key"), u"\u00e9\u2019"_s);
+
+  // what the code page doesn't have is refused, in a value, a key or a section
+  for (const auto& [section, key, value] :
+       {std::tuple{L"A", L"key", L"\u65e5"}, std::tuple{L"A", L"\u65e5", L"1"},
+        std::tuple{L"\u65e5", L"key", L"1"}}) {
+    errno = 0;
+    EXPECT_FALSE(WriteRegistryValue(section, key, value, wpath.c_str()));
+    EXPECT_EQ(errno, EILSEQ);
+    EXPECT_EQ(readFile(path), expected);
+  }
+
+  // a BOM doesn't make the rest valid UTF-8
+  writeFile(path, "\xef\xbb\xbf[A]\nname=caf\xe9\nkey=1\n");
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"\u00e9", wpath.c_str()));
+  EXPECT_EQ(readFile(path), "\xef\xbb\xbf[A]\nname=caf\xe9\nkey=\xe9\n");
+  EXPECT_EQ(readIniValue(path, L"A", L"name"), u"caf\u00e9"_s);
+}
+
+TEST(Registry, RefusesBrokenEncodings)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("broken.ini");
+  const auto wpath   = path.toStdWString();
+
+  // UTF-16BE, which Windows doesn't read either, and half a UTF-16 character
+  for (const QByteArray& content :
+       {QByteArray("\xfe\xff\0[\0A\0]", 8), QByteArray("\xff\xfe[\0A\0]\0\n", 9)}) {
+    writeFile(path, content);
+    errno = 0;
+    EXPECT_FALSE(WriteRegistryValue(L"A", L"key", L"1", wpath.c_str()));
+    EXPECT_EQ(errno, EILSEQ);
+    EXPECT_EQ(readFile(path), content);
+  }
 }
 
 // --- PE version resources --------------------------------------------------------
