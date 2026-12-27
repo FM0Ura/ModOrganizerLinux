@@ -2,6 +2,7 @@
 
 #include "background.h"
 #include "destinationdialog.h"
+#include "exportcollector.h"
 #include "guideddownloadsdialog.h"
 #include "importreview.h"
 #include "modlistinstaller.h"
@@ -11,6 +12,7 @@
 #include "apiuseraccount.h"
 #include "createinstancedialog.h"
 #include "downloadmanager.h"
+#include "executableslist.h"
 #include "instancemanager.h"
 #include "modinfo.h"
 #include "nexusinterface.h"
@@ -123,6 +125,47 @@ namespace
     return QFile::copy(from, to);
   }
 
+  // the executables of the plan that the destination already has: those of this
+  // instance, or those the game plugin gives a new one (see
+  // ModlistInstaller::applyExecutables())
+  std::set<std::size_t> presentExecutables(const Plan& plan, OrganizerCore& core,
+                                           Destination destination,
+                                           const IPluginGame* game)
+  {
+    PathMarkers markers;
+    std::vector<LaunchKey> existing;
+    if (destination != Destination::NewInstance) {
+      const auto profile = core.currentProfile();
+      if (profile == nullptr) {
+        return {};
+      }
+      markers = ExportCollector(core, *profile).markers();
+      for (const auto& e : *core.executablesList()) {
+        existing.push_back(launchKey(e.binaryInfo().absoluteFilePath(), e.arguments(),
+                                     e.workingDirectory()));
+      }
+    } else if (game != nullptr && game->isInstalled()) {
+      markers.game = game->gameDirectory().absolutePath();
+      for (const auto& e : game->executables()) {
+        existing.push_back(launchKey(e.binary().absoluteFilePath(),
+                                     e.arguments().join(" "),
+                                     e.workingDirectory().absolutePath()));
+      }
+    }
+
+    std::set<std::size_t> out;
+    for (std::size_t i = 0; i < plan.executables.size(); ++i) {
+      const auto& exe = plan.executables[i];
+      if (alreadyPresent(launchKey(fromMarkers(exe.binary, markers),
+                                   fromMarkers(exe.arguments, markers),
+                                   fromMarkers(exe.workingDirectory, markers)),
+                         existing)) {
+        out.insert(i);
+      }
+    }
+    return out;
+  }
+
   IPluginGame* gamePlugin(OrganizerCore& core, const QString& shortName)
   {
     for (auto* game : core.pluginContainer().plugins<IPluginGame>()) {
@@ -213,7 +256,8 @@ void ImportFlow::discardPending(const QString& keep)
   if (!copy.exists()) {
     return;
   }
-  if (!keep.isEmpty() && QFileInfo(keep).canonicalFilePath() == copy.canonicalFilePath()) {
+  if (!keep.isEmpty() &&
+      QFileInfo(keep).canonicalFilePath() == copy.canonicalFilePath()) {
     return;
   }
   if (!QFile::remove(copy.absoluteFilePath())) {
@@ -306,7 +350,8 @@ void ImportFlow::startFromFile(const QString& path)
   const auto reusable     = reusableSources(plan, downloadCandidates(downloads));
 
   ReviewDialog review(plan, installedMods(), where, premium, reusable,
-                      findExecutableContent(*package), m_parent);
+                      findExecutableContent(*package),
+                      presentExecutables(plan, m_core, where, game), m_parent);
   if (review.exec() != QDialog::Accepted || !review.confirmedExecutableContent()) {
     return;
   }
@@ -380,8 +425,8 @@ void ImportFlow::startInNewInstance(const QString& name, IPluginGame* game,
     return;
   }
 
-  const bool same = game->gameShortName().compare(
-                        m_core.managedGame()->gameShortName(), Qt::CaseInsensitive) == 0;
+  const bool same = game->gameShortName().compare(m_core.managedGame()->gameShortName(),
+                                                  Qt::CaseInsensitive) == 0;
   const auto defaultPath = [](const std::wstring& dir) {
     return QDir::toNativeSeparators(
         PathSettings::makeDefaultPath(QString::fromStdWString(dir)));
@@ -403,23 +448,30 @@ void ImportFlow::startInNewInstance(const QString& name, IPluginGame* game,
   ci.instanceName = name;
   ci.dataPath =
       QDir::toNativeSeparators(InstanceManager::singleton().instancePath(name));
-  ci.iniPath =
-      ci.dataPath + "/" + QString::fromStdWString(AppConfig::iniFileName());
-  ci.paths.base      = ci.dataPath;
+  ci.iniPath    = ci.dataPath + "/" + QString::fromStdWString(AppConfig::iniFileName());
+  ci.paths.base = ci.dataPath;
   ci.paths.downloads = defaultPath(AppConfig::downloadPath());
   ci.paths.mods      = defaultPath(AppConfig::modsPath());
   ci.paths.profiles  = defaultPath(AppConfig::profilesPath());
   ci.paths.overwrite = defaultPath(AppConfig::overwritePath());
   ci.profileSettings = {true, true, m_core.settings().profileArchiveInvalidation()};
 
+  // the folder of the instance is removed again if the list cannot be put into it
+  const bool existed        = QDir(ci.dataPath).exists();
+  const auto removeInstance = [&] {
+    if (!existed && !QDir(ci.dataPath).removeRecursively()) {
+      log::error("cannot remove {}", ci.dataPath);
+    }
+  };
+
   QStringList lines;
   if (!createInstanceFiles(ci, [&](QString s) {
         lines << s;
         log::debug("{}", s);
       })) {
-    QMessageBox::warning(m_parent, title,
-                         tr("The instance cannot be created:\n\n%1")
-                             .arg(lines.join("\n")));
+    QMessageBox::warning(
+        m_parent, title,
+        tr("The instance cannot be created:\n\n%1").arg(lines.join("\n")));
     return;
   }
 
@@ -432,8 +484,9 @@ void ImportFlow::startInNewInstance(const QString& name, IPluginGame* game,
     return;
   }
   if (!copied) {
+    removeInstance();
     QMessageBox::warning(m_parent, title,
-                         tr("The instance \"%1\" was created, but the list cannot be "
+                         tr("The instance \"%1\" was not created: the list cannot be "
                             "copied into it (%2).")
                              .arg(name, copy));
     return;
@@ -444,8 +497,9 @@ void ImportFlow::startInNewInstance(const QString& name, IPluginGame* game,
   pending.versionChoices.clear();
   if (!writePending(QDir(ci.paths.base).filePath(PendingFile), pending)) {
     QFile::remove(copy);
+    removeInstance();
     QMessageBox::warning(m_parent, title,
-                         tr("The instance \"%1\" was created, but the import cannot "
+                         tr("The instance \"%1\" was not created: the import cannot "
                             "be recorded in it.")
                              .arg(name));
     return;
@@ -472,8 +526,7 @@ void ImportFlow::resumePending()
 
   // Later keeps the record for the next start, Discard removes it
   const auto offerDiscard = [&](const QString& text) {
-    QMessageBox box(QMessageBox::Warning, title, text, QMessageBox::NoButton,
-                    m_parent);
+    QMessageBox box(QMessageBox::Warning, title, text, QMessageBox::NoButton, m_parent);
     auto* discard = box.addButton(tr("Discard"), QMessageBox::DestructiveRole);
     box.addButton(tr("Later"), QMessageBox::RejectRole);
     box.exec();

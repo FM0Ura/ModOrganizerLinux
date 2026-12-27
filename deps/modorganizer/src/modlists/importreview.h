@@ -39,7 +39,7 @@ std::set<SourceRef> reusableSources(const Plan& plan,
 // the user's (AlreadyInstalled, or DifferentVersion with KeepMine) unless the
 // destination is a new instance, where nothing is installed yet
 bool installsEntry(const ModEntry& entry, RowStatus status, Destination destination,
-                  std::optional<VersionChoice> choice);
+                   std::optional<VersionChoice> choice);
 
 // the Nexus files of the selected entries that will be installed and are not
 // reusable: the downloads a user without Premium clicks on the Nexus
@@ -47,6 +47,11 @@ int nexusClicks(const Plan& plan, const std::vector<RowStatus>& statuses,
                 Destination destination, const std::vector<int>& selected,
                 const std::map<int, VersionChoice>& choices,
                 const std::set<SourceRef>& reusable);
+
+// the bytes still to download if every entry is chosen: without the mods that are kept
+// and the downloads that are reused
+qint64 downloadSize(const Plan& plan, const std::vector<RowStatus>& statuses,
+                    Destination destination, const std::set<SourceRef>& reusable);
 
 // "Premium account ✔" or "No Premium: you will click N downloads on Nexus"
 QString downloadsFooter(bool premium, int clicks);
@@ -80,7 +85,8 @@ bool hasExecutableContent(const std::vector<ExecFinding>& findings,
 // executable of the plan with its binary, arguments, working directory and the
 // environment variables that are kept and left out
 QString executableContentText(const std::vector<ExecFinding>& findings,
-                              const std::vector<ExecutableEntry>& executables);
+                              const std::vector<ExecutableEntry>& executables,
+                              const std::set<std::size_t>& present = {});
 
 // how an executable runs: its program and working directory as canonical paths (as
 // written when they do not exist), and its arguments; an empty working directory is

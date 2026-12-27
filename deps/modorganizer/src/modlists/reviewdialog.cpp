@@ -38,15 +38,17 @@ namespace
 ReviewDialog::ReviewDialog(const Plan& plan, const std::vector<InstalledMod>& installed,
                            Destination destination, bool premium,
                            const std::set<SourceRef>& reusable,
-                           const std::vector<ExecFinding>& findings, QWidget* parent)
+                           const std::vector<ExecFinding>& findings,
+                           const std::set<std::size_t>& presentExecutables,
+                           QWidget* parent)
     : QDialog(parent), ui(new Ui::ReviewDialog), m_plan(plan),
       m_destination(destination), m_premium(premium), m_reusable(reusable),
       m_statuses(classifyAll(plan, installed, destination))
 {
   ui->setupUi(this);
 
-  m_install = ui->buttons->addButton(tr("Download and install"),
-                                     QDialogButtonBox::AcceptRole);
+  m_install =
+      ui->buttons->addButton(tr("Download and install"), QDialogButtonBox::AcceptRole);
   connect(ui->buttons, &QDialogButtonBox::accepted, this, [this] {
     if (m_install->isEnabled()) {
       accept();
@@ -59,7 +61,8 @@ ReviewDialog::ReviewDialog(const Plan& plan, const std::vector<InstalledMod>& in
   // §6.3: whatever could run code is listed and must be confirmed
   m_hasExecutableContent = hasExecutableContent(findings, plan.executables);
   ui->executableGroup->setVisible(m_hasExecutableContent);
-  ui->executableText->setPlainText(executableContentText(findings, plan.executables));
+  ui->executableText->setPlainText(
+      executableContentText(findings, plan.executables, presentExecutables));
   ui->reviewedExecutables->setChecked(false);
   connect(ui->reviewedExecutables, &QCheckBox::toggled, this, [this] {
     updateFooter();
@@ -94,7 +97,6 @@ void ReviewDialog::fillHeader()
   const Header& h = m_plan.header;
 
   int mods = 0, alreadyInstalled = 0;
-  qint64 download = 0;
   for (std::size_t i = 0; i < m_plan.mods.size(); ++i) {
     const ModEntry& entry = m_plan.mods[i];
     if (entry.isSeparator) {
@@ -104,12 +106,8 @@ void ReviewDialog::fillHeader()
     if (m_statuses[i] == RowStatus::AlreadyInstalled) {
       ++alreadyInstalled;
     }
-    for (const auto& s : entry.sources) {
-      if (s.kind != SourceKind::Bundled && s.size > 0) {
-        download += s.size;
-      }
-    }
   }
+  const qint64 download = downloadSize(m_plan, m_statuses, m_destination, m_reusable);
 
   QStringList lines;
   QString title = h.name;
@@ -142,7 +140,6 @@ void ReviewDialog::fillHeader()
            "profile only."));
     break;
   }
-
 }
 
 void ReviewDialog::fillRows(const std::vector<InstalledMod>& installed)
@@ -164,8 +161,8 @@ void ReviewDialog::fillRows(const std::vector<InstalledMod>& installed)
     if (!entry.isSeparator) {
       item->setText(OrderColumn, QString::number(++order));
     }
-    item->setText(NameColumn, entry.optional ? tr("%1 (optional)").arg(entry.name)
-                                             : entry.name);
+    item->setText(NameColumn,
+                  entry.optional ? tr("%1 (optional)").arg(entry.name) : entry.name);
     item->setText(VersionColumn, entry.version);
     item->setText(SizeColumn, sizeText(entrySize(entry)));
     item->setText(StatusColumn,

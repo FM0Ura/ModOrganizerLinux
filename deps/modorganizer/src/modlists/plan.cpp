@@ -57,10 +57,37 @@ namespace
     return v.isDouble() ? v.toInt(def) : def;
   }
 
-  QStringList optStrings(const QJsonObject& o, const char* key)
+  // a list or an object may be missing, but not have another type
+  QJsonArray optArray(const QJsonObject& o, const char* key, const QString& where)
+  {
+    const auto v = o.value(key);
+    if (!v.isUndefined() && !v.isNull() && !v.isArray()) {
+      invalid(QString("%1: \"%2\" is not a list").arg(where, key));
+    }
+    return v.toArray();
+  }
+
+  QJsonObject requireObject(const QJsonValue& v, const QString& where)
+  {
+    if (!v.isObject()) {
+      invalid(QString("%1 is not an object").arg(where));
+    }
+    return v.toObject();
+  }
+
+  QJsonObject optObject(const QJsonObject& o, const char* key)
+  {
+    const auto v = o.value(key);
+    return v.isUndefined() || v.isNull() ? QJsonObject() : requireObject(v, key);
+  }
+
+  QStringList optStrings(const QJsonObject& o, const char* key, const QString& where)
   {
     QStringList out;
-    for (const auto& v : o.value(key).toArray()) {
+    for (const auto& v : optArray(o, key, where)) {
+      if (!v.isString()) {
+        invalid(QString("%1: \"%2\" has an item that is not text").arg(where, key));
+      }
       out.append(v.toString());
     }
     return out;
@@ -108,12 +135,12 @@ namespace
       throw PlanError(PlanError::Kind::UnknownSource,
                       QString("%1: unknown source type \"%2\"").arg(where, type));
     }
-    s.modId      = optInt(o, "modId", 0);
-    s.fileId     = optInt(o, "fileId", 0);
-    s.md5        = optString(o, "md5");
-    s.size       = o.contains("size") ? static_cast<qint64>(o["size"].toDouble(-1)) : -1;
-    s.url        = optString(o, "url");
-    s.fileName   = optString(o, "fileName");
+    s.modId    = optInt(o, "modId", 0);
+    s.fileId   = optInt(o, "fileId", 0);
+    s.md5      = optString(o, "md5");
+    s.size     = o.contains("size") ? static_cast<qint64>(o["size"].toDouble(-1)) : -1;
+    s.url      = optString(o, "url");
+    s.fileName = optString(o, "fileName");
     s.bundledDir = optString(o, "bundledDir");
     if (o.value("fomodChoices").isArray()) {
       s.fomodChoices = o["fomodChoices"].toArray();
@@ -155,9 +182,9 @@ namespace
     m.phase         = optInt(o, "phase", 0);
     m.vortexModType = optString(o, "vortexModType");
     int i           = 0;
-    for (const auto& v : o.value("sources").toArray()) {
-      m.sources.push_back(
-          sourceFromJson(v.toObject(), QString("%1.sources[%2]").arg(where).arg(i++)));
+    for (const auto& v : optArray(o, "sources", where)) {
+      const QString source = QString("%1.sources[%2]").arg(where).arg(i++);
+      m.sources.push_back(sourceFromJson(requireObject(v, source), source));
     }
     return m;
   }
@@ -167,7 +194,7 @@ namespace
 QJsonObject toJson(const Plan& plan)
 {
   QJsonObject o;
-  const auto& h = plan.header;
+  const auto& h      = plan.header;
   o["schemaVersion"] = h.schemaVersion;
   o["name"]          = h.name;
   putString(o, "author", h.author);
@@ -187,7 +214,8 @@ QJsonObject toJson(const Plan& plan)
 
   QJsonArray rules;
   for (const auto& r : plan.rules) {
-    rules.append(QJsonObject{{"mod", r.mod}, {"type", r.type}, {"reference", r.reference}});
+    rules.append(
+        QJsonObject{{"mod", r.mod}, {"type", r.type}, {"reference", r.reference}});
   }
   o["rules"] = rules;
 
@@ -251,14 +279,15 @@ Plan fromJson(const QJsonObject& o)
   h.collectionRevision = optInt(o, "collectionRevision", 0);
 
   int i = 0;
-  for (const auto& v : o.value("mods").toArray()) {
-    plan.mods.push_back(modFromJson(v.toObject(), i++));
+  for (const auto& v : optArray(o, "mods", "manifest")) {
+    plan.mods.push_back(modFromJson(requireObject(v, QString("mods[%1]").arg(i)), i));
+    ++i;
   }
 
   i = 0;
-  for (const auto& v : o.value("rules").toArray()) {
-    const auto r        = v.toObject();
+  for (const auto& v : optArray(o, "rules", "manifest")) {
     const QString where = QString("rules[%1]").arg(i++);
+    const auto r        = requireObject(v, where);
     OrderRule rule;
     rule.mod       = requireString(r, "mod", where);
     rule.type      = requireString(r, "type", where);
@@ -269,26 +298,27 @@ Plan fromJson(const QJsonObject& o)
     plan.rules.push_back(rule);
   }
 
-  const auto plugins = o.value("plugins").toObject();
+  const auto plugins  = optObject(o, "plugins");
   plan.pluginsUseLoot = optBool(plugins, "useLoot", false);
   i                   = 0;
-  for (const auto& v : plugins.value("list").toArray()) {
-    const auto p = v.toObject();
+  for (const auto& v : optArray(plugins, "list", "plugins")) {
+    const QString where = QString("plugins[%1]").arg(i++);
+    const auto p        = requireObject(v, where);
     PluginEntry e;
-    e.name    = requireString(p, "name", QString("plugins[%1]").arg(i++));
+    e.name    = requireString(p, "name", where);
     e.enabled = optBool(p, "enabled", true);
     plan.plugins.push_back(e);
   }
 
-  const auto profile        = o.value("profile").toObject();
-  plan.profile.localInis    = optBool(profile, "localInis", true);
-  plan.profile.localSaves   = optBool(profile, "localSaves", true);
-  plan.profile.iniFiles     = optStrings(profile, "iniFiles");
+  const auto profile      = optObject(o, "profile");
+  plan.profile.localInis  = optBool(profile, "localInis", true);
+  plan.profile.localSaves = optBool(profile, "localSaves", true);
+  plan.profile.iniFiles   = optStrings(profile, "iniFiles", "profile");
 
   i = 0;
-  for (const auto& v : o.value("executables").toArray()) {
-    const auto x        = v.toObject();
+  for (const auto& v : optArray(o, "executables", "manifest")) {
     const QString where = QString("executables[%1]").arg(i++);
+    const auto x        = requireObject(v, where);
     ExecutableEntry e;
     e.title            = requireString(x, "title", where);
     e.binary           = requireString(x, "binary", where);
@@ -296,7 +326,7 @@ Plan fromJson(const QJsonObject& o)
     e.workingDirectory = optString(x, "workingDirectory");
     e.steamAppId       = optString(x, "steamAppId");
     e.proton           = optString(x, "proton");
-    e.environment      = optStrings(x, "environment");
+    e.environment      = optStrings(x, "environment", where);
     e.showOnToolbar    = optBool(x, "showOnToolbar", false);
     plan.executables.push_back(e);
   }
