@@ -546,7 +546,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 - ~~`plugin_python`: `cmake_common` exige Python 3.13 exato; ramo `pylupdate6.exe`.~~ Resolvido na Fase 4d.1 (Task 1: no Linux a versão vem do Python do sistema e `pyuic6`/`pylupdate6` vêm do `PATH`).
 - ~~Credenciais via keyring~~ (Fase 4a); mensagem amigável quando o MO2 foi aberto como root antes (`/tmp/qipc_*`).
 - Lixeira por ponto de montagem (`.Trash-$uid`).
-- Escrita de INI atômica e respeitando a codificação do arquivo; leitor de INI tratando seções repetidas como o Windows (o `#` não é comentário, como no Windows).
+- ~~Escrita de INI atômica~~ (feito em 2026-12-26, branch `fix-ini-atomic-write`: temporário + `rename`, com gravação direta quando o arquivo não pode ser trocado: hard links, outro dono, pasta sem escrita; teste `Registry.FailedWriteKeepsTheFile`); respeitar a codificação do arquivo na escrita; leitor de INI tratando seções repetidas como o Windows (o `#` não é comentário, como no Windows).
 - Texto do aviso da Fase 3 em inglês no código-fonte (traduções).
 - Reportar ao upstream os bugs do `bsatk` (extração duplicada, `writeData` invertido, `%s` com path).
 
