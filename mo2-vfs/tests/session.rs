@@ -494,3 +494,374 @@ fn kept_page_cache_stays_coherent() {
     assert_eq!(fs::read_to_string(&copy).unwrap(), "EEEE");
     s.unmount().unwrap();
 }
+
+/// Every mod and the overwrite mapped to two destinations (Starfield: the game's Data and
+/// the one in "My Games"): two roots (`x`, `y`), or two folders of one root.
+struct Twins {
+    e: Env,
+    maps: Vec<Mapping>,
+    x: &'static str,
+    y: &'static str,
+}
+
+fn twins(x: &'static str, y: &'static str, extra: &[&str]) -> Twins {
+    let e = Env::new();
+    for d in [x, y] {
+        e.write(&format!("{d}/game.txt"), "game");
+        e.write(&format!("{d}/f.txt"), "original");
+    }
+    e.write("low/f.txt", "low");
+    e.write("low/d/low.txt", "low");
+    e.write("mod/f.txt", "mod");
+    e.write("mod/only.txt", "mod");
+    e.write("mod/d/one.txt", "mod");
+    e.write("mod/own/a.txt", "mod");
+    e.write("mod/own/sub/b.txt", "mod");
+    fs::create_dir_all(e.p("overwrite")).unwrap();
+    let mut maps: Vec<Mapping> = extra.iter().map(|d| e.dir_map("none", d, false)).collect();
+    fs::create_dir_all(e.p("none")).unwrap();
+    for (source, create) in [("low", false), ("mod", false), ("overwrite", true)] {
+        for d in [x, y] {
+            maps.push(e.dir_map(source, d, create));
+        }
+    }
+    Twins { e, maps, x, y }
+}
+
+impl Twins {
+    fn x(&self, rel: &str) -> PathBuf {
+        self.e.p(self.x).join(rel)
+    }
+
+    fn y(&self, rel: &str) -> PathBuf {
+        self.e.p(self.y).join(rel)
+    }
+
+    /// The names and contents under the second destination, as a program sees them.
+    fn seen(&self, dir: &Path) -> Vec<(String, String)> {
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let p = entry.unwrap().path();
+                let rel = p.strip_prefix(base).unwrap().display().to_string();
+                match fs::metadata(&p) {
+                    Ok(m) if m.is_dir() => {
+                        out.push((rel, "/".into()));
+                        walk(base, &p, out);
+                    }
+                    Ok(_) => out.push((rel, fs::read_to_string(&p).unwrap())),
+                    Err(e) => out.push((rel, format!("ghost: {e}"))),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    /// Waits (the kernel is told from another thread) until both destinations show `want`,
+    /// written as "name" for a folder and "name=content" for a file.
+    fn expect(&self, when: &str, want: &[&str]) {
+        let mut want: Vec<(String, String)> = want
+            .iter()
+            .map(|w| w.split_once('=').unwrap_or((w, "/")))
+            .map(|(n, c)| (n.to_string(), c.to_string()))
+            .collect();
+        want.sort();
+        for (name, dir) in [("x", self.x("")), ("y", self.y(""))] {
+            let limit = Instant::now() + Duration::from_secs(5);
+            loop {
+                let seen = self.seen(&dir);
+                if seen == want {
+                    break;
+                }
+                assert!(
+                    Instant::now() < limit,
+                    "{when}, at {name}:\nseen {seen:?}\nwant {want:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    fn run(self) {
+        let mut s = self.e.mount(&self.maps);
+        let mut now = vec![
+            "game.txt=game",
+            "f.txt=mod",
+            "only.txt=mod",
+            "d",
+            "d/low.txt=low",
+            "d/one.txt=mod",
+            "own",
+            "own/a.txt=mod",
+            "own/sub",
+            "own/sub/b.txt=mod",
+        ];
+        self.expect("mounted", &now);
+        let mut step = |s: &mut Session, what: &str, gone: &[&str], new: &[&'static str]| {
+            now.retain(|n| !gone.contains(n));
+            now.extend(new);
+            self.expect(what, &now);
+            s.update(&self.maps, Skip::default()).unwrap();
+            self.expect(&format!("{what} + update"), &now);
+        };
+
+        // a mod's file is deleted for real: gone from both, nothing below it comes back
+        fs::remove_file(self.x("f.txt")).unwrap();
+        step(&mut s, "delete", &["f.txt=mod"], &[]);
+        assert!(!self.e.p("mod/f.txt").exists());
+        assert!(self.e.p("low/f.txt").exists());
+
+        // written again, at either destination
+        fs::write(self.x("f.txt"), "new").unwrap();
+        step(&mut s, "create again", &[], &["f.txt=new"]);
+        fs::remove_file(self.y("f.txt")).unwrap();
+        fs::write(self.y("f.txt"), "newer").unwrap();
+        step(&mut s, "replace at y", &["f.txt=new"], &["f.txt=newer"]);
+        fs::remove_file(self.x("only.txt")).unwrap();
+        fs::write(self.y("only.txt"), "back").unwrap();
+        step(
+            &mut s,
+            "delete at x, create at y",
+            &["only.txt=mod"],
+            &["only.txt=back"],
+        );
+
+        // save by temporary and rename
+        fs::write(self.x("f.tmp"), "saved").unwrap();
+        fs::rename(self.x("f.tmp"), self.x("f.txt")).unwrap();
+        step(&mut s, "save", &["f.txt=newer"], &["f.txt=saved"]);
+
+        // renames, of a file and of a folder
+        fs::rename(self.x("d/one.txt"), self.x("d/two.txt")).unwrap();
+        step(&mut s, "rename", &["d/one.txt=mod"], &["d/two.txt=mod"]);
+        fs::rename(self.x("own"), self.x("moved")).unwrap();
+        step(
+            &mut s,
+            "rename a folder",
+            &["own", "own/a.txt=mod", "own/sub", "own/sub/b.txt=mod"],
+            &[
+                "moved",
+                "moved/a.txt=mod",
+                "moved/sub",
+                "moved/sub/b.txt=mod",
+            ],
+        );
+
+        // folders
+        fs::remove_file(self.y("moved/sub/b.txt")).unwrap();
+        fs::remove_dir(self.x("moved/sub")).unwrap();
+        step(
+            &mut s,
+            "remove a folder",
+            &["moved/sub", "moved/sub/b.txt=mod"],
+            &[],
+        );
+        fs::create_dir_all(self.x("moved/sub/deep")).unwrap();
+        fs::write(self.y("moved/sub/deep/z.txt"), "z").unwrap();
+        step(
+            &mut s,
+            "create folders",
+            &[],
+            &["moved/sub", "moved/sub/deep", "moved/sub/deep/z.txt=z"],
+        );
+
+        // an original is only hidden, and only where it was deleted
+        fs::remove_file(self.x("game.txt")).unwrap();
+        s.update(&self.maps, Skip::default()).unwrap();
+        assert!(!self.x("game.txt").exists());
+        assert_eq!(fs::read_to_string(self.y("game.txt")).unwrap(), "game");
+
+        s.unmount().unwrap();
+        for d in [self.x(""), self.y("")] {
+            assert_eq!(fs::read_to_string(d.join("game.txt")).unwrap(), "game");
+            assert_eq!(fs::read_to_string(d.join("f.txt")).unwrap(), "original");
+            assert_eq!(fs::read_dir(d).unwrap().count(), 2, "originals untouched");
+        }
+    }
+}
+
+#[test]
+fn source_with_two_destinations_in_two_roots() {
+    if !require_fuse() {
+        return;
+    }
+    let t = twins("Data", "My Games/Data", &[]);
+    t.run();
+}
+
+#[test]
+fn source_with_two_destinations_in_one_root() {
+    if !require_fuse() {
+        return;
+    }
+    let t = twins("Data/one", "Data/two", &["Data"]);
+    t.run();
+}
+
+/// Undoes a mount the test itself made.
+fn fusermount(path: &Path) {
+    let out = std::process::Command::new("fusermount3")
+        .arg("-u")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// As root the mount source cannot name its owner (see `state::mount_source`).
+fn owner_is_known() -> bool {
+    let known = !rustix::process::geteuid().is_root();
+    if !known {
+        eprintln!("skipped: running as root");
+    }
+    known
+}
+
+struct Empty;
+impl fuser::Filesystem for Empty {}
+
+/// A mount of "another helper", unmounted on drop.
+fn foreign_mount(path: &Path) -> fuser::BackgroundSession {
+    let mut config = fuser::Config::default();
+    config.mount_options = vec![
+        fuser::MountOption::FSName("mo2-vfs".to_string()),
+        fuser::MountOption::Subtype("mo2-vfs".to_string()),
+    ];
+    fuser::spawn_mount(Empty, path, &config).expect("foreign mount")
+}
+
+fn mounts_on(path: &Path) -> usize {
+    state::mounted_mo2_vfs()
+        .iter()
+        .filter(|m| *m == path)
+        .count()
+}
+
+fn dead_pid() -> u32 {
+    let mut dead = std::process::Command::new("true").spawn().unwrap();
+    dead.wait().unwrap();
+    dead.id()
+}
+
+#[test]
+fn unmount_leaves_a_mount_that_replaced_ours() {
+    if !require_fuse() || !owner_is_known() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let s = e.mount(&rock_maps(&e, true));
+    fusermount(&data);
+    let other = foreign_mount(&data);
+    let r = s.unmount();
+    let left = mounts_on(&data);
+    drop(other);
+    r.expect("nothing of ours is left to unmount");
+    assert_eq!(left, 1, "the mount of the other helper was taken down");
+    assert_eq!(mounts_on(&data), 0);
+}
+
+/// `Session::unmount` while a program sits in the mount (lazy), then `again` mounts the path
+/// and the program ends, which ends the first filesystem: the new mount must stay.
+fn lazy_unmount_then<T>(e: &Env, again: impl FnOnce() -> T) {
+    let data = e.p("Data");
+    let s = e.mount(&rock_maps(e, true));
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(&data)
+        .spawn()
+        .unwrap();
+    let r = s.unmount();
+    let newer = again();
+    let _ = child.kill();
+    let _ = child.wait();
+    std::thread::sleep(Duration::from_secs(2));
+    let left = mounts_on(&data);
+    drop(newer);
+    r.expect("unmount");
+    assert_eq!(left, 1, "the newer mount was taken down");
+}
+
+#[test]
+fn late_end_of_a_lazy_unmount_leaves_the_mount_of_another_helper() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    lazy_unmount_then(&e, || foreign_mount(&e.p("Data")));
+}
+
+#[test]
+fn late_end_of_a_lazy_unmount_leaves_the_next_mount_of_the_process() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    lazy_unmount_then(&e, || e.mount(&rock_maps(&e, true)));
+}
+
+#[test]
+fn cleanup_leaves_a_mount_that_replaced_the_one_of_the_dead_process() {
+    if !require_fuse() || !owner_is_known() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let pid = dead_pid();
+    StateFile::write_in(&e.state, pid, std::slice::from_ref(&data)).unwrap();
+    let other = foreign_mount(&data);
+    let results = state::cleanup_stale_in(&e.state);
+    let left = mounts_on(&data);
+    drop(other);
+    assert_eq!(results, vec![(data, Ok(()))]);
+    assert_eq!(left, 1, "the mount of the other helper was taken down");
+    assert!(!e.state.join(format!("state-{pid}.json")).exists());
+}
+
+#[test]
+fn state_file_without_the_owner_is_cleaned_by_path() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let other = foreign_mount(&data);
+    let pid = dead_pid();
+    fs::create_dir_all(&e.state).unwrap();
+    let file = e.state.join(format!("state-{pid}.json"));
+    fs::write(
+        &file,
+        serde_json::json!({"pid": pid, "roots": [data]}).to_string(),
+    )
+    .unwrap();
+    let results = state::cleanup_stale_in(&e.state);
+    let left = mounts_on(&data);
+    drop(other);
+    assert_eq!(results, vec![(data, Ok(()))]);
+    assert_eq!(left, 0);
+    assert!(!file.exists());
+}
+
+#[test]
+fn reused_pid_does_not_keep_a_dead_mount() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let s = e.mount(&rock_maps(&e, true));
+    let file = e.state.join(format!("state-{}.json", std::process::id()));
+    // the process that wrote the file is this one: alive
+    assert!(state::cleanup_stale_in(&e.state).is_empty());
+    // the same pid, but the process that had it started at another time
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    v["start_time"] = serde_json::json!(1);
+    fs::write(&file, v.to_string()).unwrap();
+    let results = state::cleanup_stale_in(&e.state);
+    let left = mounts_on(&data);
+    drop(s);
+    assert_eq!(results, vec![(data, Ok(()))]);
+    assert_eq!(left, 0);
+}

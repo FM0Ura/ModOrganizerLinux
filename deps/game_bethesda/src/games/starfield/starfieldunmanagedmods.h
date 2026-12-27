@@ -21,6 +21,11 @@ public:
   StarfieldUnmanagedMods(const GameStarfield* game, const QString& appDataFolder);
   ~StarfieldUnmanagedMods();
 
+  void setAppDataFolder(const QString& appDataFolder)
+  {
+    m_AppDataFolder = appDataFolder;
+  }
+
   virtual QStringList mods(bool onlyOfficial) const override;
   virtual QFileInfo referenceFile(const QString& modName) const override;
   virtual QStringList secondaryFiles(const QString& modName) const override;

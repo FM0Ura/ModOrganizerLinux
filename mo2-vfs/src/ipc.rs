@@ -4,7 +4,7 @@
 use crate::layer::Skip;
 use crate::mapping::Mapping;
 use crate::session::{ErrorCode, Session, SessionError, unmount_lazy};
-use crate::state::{self, StateFile};
+use crate::state::{self, Owned, StateFile};
 use crate::watch::group_alive;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -55,6 +55,10 @@ pub enum Request {
 pub enum Event {
     Hello {
         version: String,
+        /// This process and when it started, for `--kill-helper`: the application may only
+        /// know the pid of its client in a container.
+        pid: u32,
+        start_time: u64,
     },
     Ready {
         roots: Vec<PathBuf>,
@@ -368,8 +372,10 @@ impl Server {
         let Err(e) = self.unmount() else {
             return Some(Event::Unmounted);
         };
-        let mounted = state::mounted_mo2_vfs();
-        self.stale = roots.into_iter().filter(|r| mounted.contains(r)).collect();
+        self.stale = roots
+            .into_iter()
+            .filter(|r| state::owned_mount(r, Some(state::mount_source())) != Owned::No)
+            .collect();
         if self.stale.is_empty() {
             tracing::warn!(error = %e, "automatic unmount reported an error, nothing is left mounted");
             return Some(Event::Unmounted);
@@ -390,13 +396,14 @@ impl Server {
         if self.stale.is_empty() {
             return Ok(());
         }
-        let mounted = state::mounted_mo2_vfs();
         let mut first_err = None;
         self.stale.retain(|root| {
-            if !mounted.contains(root) {
-                return false;
-            }
-            match unmount_lazy(root) {
+            let unmounted = match state::owned_mount(root, Some(state::mount_source())) {
+                Owned::Yes => unmount_lazy(root),
+                Owned::No => return false,
+                Owned::Covered => Err(state::COVERED.to_string()),
+            };
+            match unmounted {
                 Ok(()) => false,
                 Err(m) => {
                     tracing::debug!(root = %root.display(), error = %m, "unmount retry failed");
@@ -473,9 +480,11 @@ mod tests {
         assert_eq!(j(&Event::Unmounted), r#"{"event":"unmounted"}"#);
         assert_eq!(
             j(&Event::Hello {
-                version: "1".into()
+                version: "1".into(),
+                pid: 7,
+                start_time: 9,
             }),
-            r#"{"event":"hello","version":"1"}"#
+            r#"{"event":"hello","version":"1","pid":7,"start_time":9}"#
         );
         assert_eq!(
             j(&Event::bad_request("m")),

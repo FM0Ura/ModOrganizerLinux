@@ -1,5 +1,6 @@
 //! `mo2-vfs`: line protocol on stdin/stdout, `--cleanup` to unmount what a dead process
-//! left behind, or `--list-mounts` to print the roots currently mounted by mo2-vfs.
+//! left behind, `--list-mounts` to print the roots currently mounted by mo2-vfs, or
+//! `--kill-helper` to end another mo2-vfs that stopped answering.
 
 use mo2_vfs::ipc::{Event, Server, parse_request};
 use mo2_vfs::state;
@@ -11,6 +12,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(500);
+/// How long `--kill-helper` waits for the end of the process.
+const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 
 enum Msg {
     Line(String),
@@ -23,6 +26,8 @@ struct Args {
     level: String,
     cleanup: bool,
     list_mounts: bool,
+    /// The `pid` and `start_time` of the `hello` event of the helper to end.
+    kill_helper: Option<(i32, u64)>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -31,6 +36,7 @@ fn parse_args() -> Result<Args, String> {
         level: "info".to_string(),
         cleanup: false,
         list_mounts: false,
+        kill_helper: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -45,6 +51,12 @@ fn parse_args() -> Result<Args, String> {
             }
             "--cleanup" => args.cleanup = true,
             "--list-mounts" => args.list_mounts = true,
+            "--kill-helper" => {
+                const USAGE: &str = "--kill-helper needs a pid and a start time";
+                let pid = it.next().and_then(|v| v.parse().ok()).ok_or(USAGE)?;
+                let start = it.next().and_then(|v| v.parse().ok()).ok_or(USAGE)?;
+                args.kill_helper = Some((pid, start));
+            }
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -116,6 +128,17 @@ fn list_mounts() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Succeeds when the helper is gone, killed or not.
+fn kill_helper(pid: i32, start_time: u64) -> ExitCode {
+    match mo2_vfs::helper::kill(pid, start_time, KILL_TIMEOUT) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("mo2-vfs: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn shutdown(server: &mut Server) {
     if let Err(e) = server.unmount() {
         tracing::error!(error = %e, "unmount failed");
@@ -165,6 +188,8 @@ fn serve() -> ExitCode {
 
     emit(&Event::Hello {
         version: env!("CARGO_PKG_VERSION").to_string(),
+        pid: std::process::id(),
+        start_time: mo2_vfs::helper::own_start_time(),
     });
     let mut server = Server::new();
     // stdin ended or a termination signal came: exit once no watched group is left
@@ -226,13 +251,15 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("mo2-vfs: {e}");
             eprintln!(
-                "usage: mo2-vfs [--log <file>] [--log-level trace|debug|info|warn|error] | --cleanup | --list-mounts"
+                "usage: mo2-vfs [--log <file>] [--log-level trace|debug|info|warn|error] | --cleanup | --list-mounts | --kill-helper <pid> <start time>"
             );
             return ExitCode::from(2);
         }
     };
     init_logging(&args);
-    if args.cleanup {
+    if let Some((pid, start_time)) = args.kill_helper {
+        kill_helper(pid, start_time)
+    } else if args.cleanup {
         cleanup()
     } else if args.list_mounts {
         list_mounts()

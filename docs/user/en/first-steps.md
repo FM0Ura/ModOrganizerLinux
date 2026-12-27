@@ -9,7 +9,9 @@
    game uses: documents, settings, saves) the first time. Mod Organizer reads the game's
    "My Games" and AppData folders from that prefix
    (`<Steam library>/steamapps/compatdata/<app id>/pfx`); without one it falls back to XDG
-   folders and warns in the log.
+   folders and warns in the log. If you run a Bethesda game from Steam for the first time
+   while Mod Organizer is open, it switches to the folders of the prefix the next time you
+   run a program from it. Files in the XDG folders stay where they are.
 
 ## Create an instance
 

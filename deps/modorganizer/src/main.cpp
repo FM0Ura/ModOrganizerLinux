@@ -16,6 +16,7 @@
 #include "linux/privatetemp_linux.h"
 #include "linux/selfupdate_linux.h"
 #include <QProcessEnvironment>
+#include <optional>
 #endif
 
 using namespace MOBase;
@@ -105,7 +106,19 @@ int run(int argc, char* argv[])
   }
 
   // check if there's another process running
+#ifdef _WIN32
   MOMultiProcess multiProcess(cl.multiple());
+#else
+  // it throws when the shared memory can't be used, for example if it is of root
+  std::optional<MOMultiProcess> multiProcessStorage;
+  try {
+    multiProcessStorage.emplace(cl.multiple());
+  } catch (const std::exception& e) {
+    reportError(e.what());
+    return 1;
+  }
+  MOMultiProcess& multiProcess = *multiProcessStorage;
+#endif
 
   if (multiProcess.ephemeral()) {
     // this is not the primary process

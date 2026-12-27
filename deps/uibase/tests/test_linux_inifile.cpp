@@ -80,10 +80,22 @@ TEST(LinuxIniFile, CrLf)
 
 TEST(LinuxIniFile, RepeatedKeyFirstWins)
 {
-  const auto i = ini("[s]\na=1\na=2\n[S]\na=3\nb=4\n");
+  const auto i = ini("[s]\na=1\na=2\n");
   EXPECT_EQ(i.value("s", "a"), QString("1"));
-  EXPECT_EQ(i.value("s", "b"), QString("4"));
-  EXPECT_EQ(i.sectionNames(), QStringList{"s"});
+}
+
+// only the first section of a name is read, but all of them are listed
+TEST(LinuxIniFile, RepeatedSectionFirstWins)
+{
+  const auto i = ini("[s]\na=1\n[t]\nc=5\n[S]\na=3\nb=4\n");
+  EXPECT_EQ(i.value("s", "a"), QString("1"));
+  EXPECT_FALSE(i.value("s", "b"));
+  EXPECT_EQ(i.keyNames("S"), QStringList{"a"});
+  EXPECT_EQ(i.value("t", "c"), QString("5"));
+  EXPECT_EQ(i.sectionNames(), (QStringList{"s", "t", "S"}));
+
+  // also when the first one is empty
+  EXPECT_FALSE(ini("[s]\n[s]\na=1\n").value("s", "a"));
 }
 
 TEST(LinuxIniFile, KeysOutsideSectionIgnoredAndKeyWithoutEquals)
@@ -97,8 +109,10 @@ TEST(LinuxIniFile, Encodings)
 {
   EXPECT_EQ(IniFile::parse("\xef\xbb\xbf[s]\na=\xc3\xa9\n").value("s", "a"),
             QString::fromUtf8("\xc3\xa9"));
-  // invalid UTF-8 is Latin-1
+  // invalid UTF-8 is Windows-1252, also when the last character is an incomplete one
   EXPECT_EQ(IniFile::parse("[s]\na=\xe9\n").value("s", "a"), QString(QChar(0xe9)));
+  EXPECT_EQ(IniFile::parse("[s]\na=\x92\n").value("s", "a"), QString(QChar(0x2019)));
+  EXPECT_EQ(IniFile::parse("[s]\na=\xe9").value("s", "a"), QString(QChar(0xe9)));
   // UTF-16LE with a BOM
   const QByteArray u16("\xff\xfe[\0s\0]\0\n\0a\0=\0\x31\0", 16);
   EXPECT_EQ(IniFile::parse(u16).value("s", "a"), QString("1"));
