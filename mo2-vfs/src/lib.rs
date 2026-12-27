@@ -4,6 +4,7 @@
 //! - `mapping`: parses the mapping list and groups destinations by mount root.
 //! - `tree`: virtual tree built from the layers; case-insensitive lookup, exclusion masks.
 //! - `fs`: the `fuser::Filesystem` implementation (inode, node, real file).
+//! - `io_modes`: which open files the kernel reads by itself (FUSE passthrough).
 //! - `session`: one mount per root; opens the original layer fd before mounting; state file.
 //! - `spawn`: starts the programs of `spawn` requests in a process group of their own.
 //! - `ipc`: line-delimited JSON protocol over stdin/stdout.
@@ -11,6 +12,7 @@
 
 pub mod fs;
 pub mod inodes;
+mod io_modes;
 pub mod ipc;
 pub mod layer;
 pub mod mapping;

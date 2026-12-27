@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 fn read(p: impl AsRef<std::path::Path>) -> String {
     fs::read_to_string(p).unwrap()
@@ -531,4 +532,49 @@ fn truncate_by_path(path: &std::path::Path, len: u64) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// A program killed while its open waits for the daemon. The kernel does not drop the open:
+/// it waits for the answer and then sends the release, so no handle and no count is left.
+fn killed_during_open(script: &str) {
+    let m = Fixture::skyrim().mount();
+    // The last thing an open or a create does is to store its handle, already counted.
+    let handles = m.shared.handles.lock();
+    let mut child = Command::new("sh")
+        .args(["-c", script])
+        .current_dir(m.path())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while m.shared.open_files() == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(m.shared.open_files(), 1, "the open reached the daemon");
+    child.kill().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let gone = child.try_wait().unwrap();
+    drop(handles);
+    assert!(gone.is_none(), "the kernel waits for the answer");
+    child.wait().unwrap();
+    while m.shared.open_files() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(m.shared.open_files(), 0, "the release arrived");
+    assert!(m.shared.handles.lock().is_empty());
+}
+
+#[test]
+fn killed_during_open_is_released() {
+    if !common::require_fuse() {
+        return;
+    }
+    killed_during_open("exec 3< textures/rock.dds");
+}
+
+#[test]
+fn killed_during_create_is_released() {
+    if !common::require_fuse() {
+        return;
+    }
+    killed_during_open("exec 3> new.txt");
 }
