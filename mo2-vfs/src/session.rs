@@ -273,7 +273,6 @@ impl Session {
                 // After a lazy unmount the filesystem lives on until the last user leaves.
                 join_within(
                     bg,
-                    root.mountpoint.clone(),
                     if lazy {
                         Duration::from_millis(200)
                     } else {
@@ -645,32 +644,22 @@ fn notify_changes(shared: &VfsShared, old_tree: &Tree, old_layers: &Layers) {
 
 /// Joins the filesystem thread, giving up (the thread is left to finish by itself) after
 /// `limit`.
-fn join_within(mut bg: BackgroundSession, mountpoint: PathBuf, limit: Duration) {
+fn join_within(bg: BackgroundSession, limit: Duration) {
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("mo2-vfs-join".into())
         .spawn(move || {
-            let thread = std::mem::replace(&mut bg.guard, std::thread::spawn(|| Ok(())));
-            let ended = thread.join();
-            // Dropping `bg` unmounts the path once more, even when our mount is gone (fuser
-            // takes the POLLERR of its device for "mounted"). After a lazy unmount this may
-            // be much later, with a newer mount there: that one must stay, at the cost of
-            // the leaked device fd. (A root that could not be unmounted is in the state
-            // file, and retried from there.)
-            if state::is_mountpoint(&mountpoint) {
-                std::mem::forget(bg);
-            } else {
-                drop(bg);
-            }
+            // Never unmounts a newer mount at the same path: by the time the thread ends, the
+            // connection is gone, and fuser then leaves the path alone.
+            let ended = bg.join();
             let _ = tx.send(ended);
         });
     if spawned.is_err() {
         return;
     }
     match rx.recv_timeout(limit) {
-        Ok(Ok(Err(e))) => tracing::warn!(error = %e, "filesystem thread ended with an error"),
-        Ok(Err(_)) => tracing::warn!("filesystem thread panicked"),
-        Ok(Ok(Ok(()))) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "filesystem thread ended with an error"),
+        Ok(Ok(())) => {}
         Err(_) => tracing::info!("filesystem thread still busy after unmount; not waiting"),
     }
 }

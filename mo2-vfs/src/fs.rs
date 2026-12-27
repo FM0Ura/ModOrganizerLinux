@@ -8,9 +8,9 @@ use crate::ops;
 use crate::tree::{Changed, Kind, NodeId, Origin, Tree, Whiteouts};
 use fuser::{
     BackingId, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
-    InitFlags, IoctlFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, RenameFlags, ReplyAttr,
-    ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyIoctl, ReplyOpen,
-    ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
+    InitFlags, IoctlFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, Owner, RenameFlags,
+    ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyIoctl,
+    ReplyOpen, ReplyStatfs, ReplyWrite, ReplyXattr, Request, TimeOrNow, WriteFlags,
 };
 use parking_lot::{Mutex, RwLock};
 use rustix::fs::{
@@ -1164,7 +1164,14 @@ impl Filesystem for Vfs {
         }
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+    fn open(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        flags: OpenFlags,
+        _kill_suid_gid: bool,
+        reply: ReplyOpen,
+    ) {
         match guarded("open", || self.do_open(ino.into(), flags, &reply)) {
             Ok((fh, backing, keep_cache)) => {
                 // No flush on close: `flush` does nothing but check the handle (there is no
@@ -1278,6 +1285,7 @@ impl Filesystem for Vfs {
         _chgtime: Option<SystemTime>,
         _bkuptime: Option<SystemTime>,
         _flags: Option<fuser::BsdFileFlags>,
+        _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
         let r = guarded("setattr", || {
@@ -1306,6 +1314,8 @@ impl Filesystem for Vfs {
         mode: u32,
         _umask: u32,
         flags: i32,
+        _kill_suid_gid: bool,
+        _owner: Owner,
         reply: ReplyCreate,
     ) {
         match guarded("create", || {
@@ -1329,6 +1339,7 @@ impl Filesystem for Vfs {
         name: &OsStr,
         mode: u32,
         _umask: u32,
+        _owner: Owner,
         reply: ReplyEntry,
     ) {
         match guarded("mkdir", || self.do_mkdir(parent.into(), name, mode)) {
@@ -1365,6 +1376,7 @@ impl Filesystem for Vfs {
         newparent: INodeNo,
         newname: &OsStr,
         flags: RenameFlags,
+        _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
         let r = guarded("rename", || {
@@ -1387,6 +1399,7 @@ impl Filesystem for Vfs {
         _mode: u32,
         _umask: u32,
         _rdev: u32,
+        _owner: Owner,
         reply: ReplyEntry,
     ) {
         reply.error(Errno::EPERM);
@@ -1398,6 +1411,7 @@ impl Filesystem for Vfs {
         _parent: INodeNo,
         _link_name: &OsStr,
         _target: &Path,
+        _owner: Owner,
         reply: ReplyEntry,
     ) {
         reply.error(Errno::EPERM);
