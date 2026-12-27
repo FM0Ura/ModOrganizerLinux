@@ -249,13 +249,6 @@ pub fn owned_mount(path: &Path, source: Option<&str>) -> Owned {
     owned_in(&read_mountinfo(), path, source)
 }
 
-/// Whether anything is mounted on `path`, without touching it.
-pub(crate) fn is_mountpoint(path: &Path) -> bool {
-    parse_entries(&read_mountinfo())
-        .iter()
-        .any(|m| m.point == path)
-}
-
 /// When the process started, in clock ticks since boot (field 22 of `/proc/<pid>/stat`).
 fn start_time(pid: u32) -> Option<u64> {
     let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
