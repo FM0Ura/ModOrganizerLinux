@@ -52,6 +52,11 @@ INSTALL="${1:?usage: $0 <install prefix>}"
 APP="${MO2_SMOKE_APP:-$INSTALL/bin/ModOrganizer}"
 TIMEOUT="${MO2_SMOKE_TIMEOUT:-20}"
 
+# QtWebEngine (the main window's Nexus/browser parts) refuses to run as root (CI
+# container) without --no-sandbox
+chromium_flags="--disable-gpu"
+((EUID != 0)) || chromium_flags="--no-sandbox $chromium_flags"
+
 fail() { echo "smoke test FAILED: $*" >&2; exit 1; }
 
 [[ -x $APP ]] || fail "$APP not found"
@@ -165,9 +170,7 @@ main_window() {
     touch "$marker"
     sleep 1
 
-    # QtWebEngine (the main window's Nexus/browser parts) refuses to run as root (CI
-    # container) without --no-sandbox; the application has no --disable-gpu option, the
-    # Chromium flag is the equivalent
+    # the application has no --disable-gpu option, the Chromium flag is the equivalent
     # no session bus: logins are in the Secret Service, the test must not touch the
     # keyring of the user
     app_env=(HOME="$home"
@@ -176,7 +179,7 @@ main_window() {
         XDG_RUNTIME_DIR="$work/runtime" TMPDIR="$work/tmp"
         DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus"
         MO2_VFS_BRIDGE=direct QT_QPA_PLATFORM=offscreen
-        QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu")
+        QTWEBENGINE_CHROMIUM_FLAGS="$chromium_flags")
     env "${app_env[@]}" "$APP" --logs -i smoke > "$out" 2>&1 < /dev/null &
     pid=$!
 
@@ -334,7 +337,7 @@ restart_once() {
         XDG_RUNTIME_DIR="$work/runtime" TMPDIR="$work/tmp"
         DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus"
         MO2_VFS_BRIDGE=direct QT_QPA_PLATFORM=offscreen MO2_SMOKE_RESTART_ONCE=1
-        QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu")
+        QTWEBENGINE_CHROMIUM_FLAGS="$chromium_flags")
     env "${app_env[@]}" "$APP" --logs -i smoke > "$out" 2>&1 < /dev/null &
     pid=$!
 

@@ -34,6 +34,11 @@ INSTALL="${1:-$ROOT/install}"
 APP="$INSTALL/bin/ModOrganizer"
 here="$ROOT/tests/selfupdate-e2e"
 
+# QtWebEngine (the main window's Nexus/browser parts) refuses to run as root (CI
+# container) without --no-sandbox
+chromium_flags="--disable-gpu"
+((EUID != 0)) || chromium_flags="--no-sandbox $chromium_flags"
+
 fail() { echo "self-update e2e test FAILED: $*" >&2; exit 1; }
 
 [[ -x $APP ]] || fail "$APP not found"
@@ -142,7 +147,7 @@ run_mo2() {
         XDG_RUNTIME_DIR="$case_dir/runtime" TMPDIR="$case_dir/tmp" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=$case_dir/no-bus" \
         MO2_VFS_BRIDGE=direct QT_QPA_PLATFORM=offscreen \
-        QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \
+        QTWEBENGINE_CHROMIUM_FLAGS="$chromium_flags" \
         APPIMAGE="$appimage" APPDIR="$INSTALL" \
         MO2_UPDATE_API_URL="$api" MO2_SMOKE_ACCEPT_UPDATE=1 MO2_E2E_MARKER="$marker" \
         "$APP" --logs -i smoke > "$out" 2>&1 < /dev/null &
