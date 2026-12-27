@@ -2341,8 +2341,8 @@ std::vector<Mapping> OrganizerCore::fileMapping(const QString& profileName,
   }
 
   // the order is the priority: mods, local saves, overwrite, plugins
-  auto modMappings = buildModMappings(activeMods, dataMaps,
-                                      m_Settings.paths().overwrite(), customOverwrite);
+  auto modMappings   = buildModMappings(activeMods, dataMaps,
+                                        m_Settings.paths().overwrite(), customOverwrite);
   MappingType result = std::move(modMappings.mods);
 
   if (m_CurrentProfile->localSavesEnabled()) {
