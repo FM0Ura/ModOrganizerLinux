@@ -49,13 +49,13 @@ Plan samplePlan()
   bundled.kind       = SourceKind::Bundled;
   bundled.bundledDir = "Mine-0000";
   p.mods             = {
-      separator("Graphics"),                          // 0
+      separator("Graphics"),                             // 0
       entry("Alpha", {nexus(10, 100), nexus(10, 101)}),  // 1: two files
-      entry("Beta", {nexus(20, 200)}),                  // 2: installed (same file)
-      entry("Gamma", {nexus(30, 300)}),                 // 3: other version
-      entry("Delta", {nexus(40, 400)}, true),           // 4: optional
-      entry("Manual", {manual}),                        // 5
-      entry("Bundled", {bundled}),                      // 6
+      entry("Beta", {nexus(20, 200)}),         // 2: installed (same file)
+      entry("Gamma", {nexus(30, 300)}),        // 3: other version
+      entry("Delta", {nexus(40, 400)}, true),  // 4: optional
+      entry("Manual", {manual}),               // 5
+      entry("Bundled", {bundled}),             // 6
   };
   return p;
 }
@@ -138,7 +138,7 @@ TEST(ImportReview, StatusTexts)
   EXPECT_EQ(statusText(p.mods[6], RowStatus::Bundled, {}),
             QString("Included in the list"));
 
-  ModEntry fomod = p.mods[1];
+  ModEntry fomod                = p.mods[1];
   fomod.sources[0].fomodChoices = QJsonArray();
   EXPECT_EQ(statusText(fomod, RowStatus::New, {}),
             QString("New (FOMOD with the author's choices)"));
@@ -158,7 +158,8 @@ TEST(ImportReview, EnvironmentSplit)
       {"DXVK_HUD=1", "LD_PRELOAD=/tmp/evil.so", "WINEDLLOVERRIDES=d3d11=n,b",
        "DXVK_CONFIG_FILE=x", "PROTON_LOG=1\nLD_PRELOAD=y", "=nothing"});
   EXPECT_EQ(split.kept, (QStringList{"DXVK_HUD=1", "WINEDLLOVERRIDES=d3d11=n,b"}));
-  EXPECT_EQ(split.dropped, (QStringList{"LD_PRELOAD", "DXVK_CONFIG_FILE", "PROTON_LOG"}));
+  EXPECT_EQ(split.dropped,
+            (QStringList{"LD_PRELOAD", "DXVK_CONFIG_FILE", "PROTON_LOG"}));
 }
 
 TEST(ImportReview, ExecutableContentListsEverything)
@@ -184,6 +185,48 @@ TEST(ImportReview, ExecutableContentListsEverything)
   EXPECT_TRUE(text.contains("Working directory: %GAME%"));
   EXPECT_TRUE(text.contains("Environment kept: DXVK_HUD=1"));
   EXPECT_TRUE(text.contains("Environment left out: LD_PRELOAD"));
+}
+
+TEST(ImportReview, ExecutablesAlreadyPresentAreApart)
+{
+  ExecutableEntry game, tool;
+  game.title  = "Skyrim";
+  game.binary = "%GAME%/SkyrimSE.exe";
+  tool.title  = "xEdit";
+  tool.binary = "%INSTANCE%/mods/xEdit/SSEEdit.exe";
+
+  const QString text = executableContentText({}, {game, tool}, {0});
+  const auto added   = text.indexOf("Executables the import adds");
+  const auto present = text.indexOf("Executables you already have");
+  ASSERT_GE(added, 0);
+  ASSERT_GT(present, added);
+  EXPECT_GT(text.indexOf("SkyrimSE.exe"), present);
+  EXPECT_LT(text.indexOf("SSEEdit.exe"), present);
+
+  EXPECT_FALSE(executableContentText({}, {game}, {0}).contains("the import adds"));
+  EXPECT_FALSE(executableContentText({}, {game}).contains("already have"));
+}
+
+TEST(ImportReview, DownloadSizeLeavesReusedAndKeptOut)
+{
+  Plan plan;
+  Source bundled;
+  bundled.kind = SourceKind::Bundled;
+  bundled.size = 1000;
+  Source manual;
+  manual.kind = SourceKind::Manual;
+  manual.size = 7;
+  plan.mods   = {entry("New", {nexus(1, 1, 10), nexus(1, 2, 20)}),
+                 entry("Installed", {nexus(2, 2, 40)}), entry("Unknown", {nexus(3, 3)}),
+                 entry("Bundled", {bundled}), entry("Manual", {manual})};
+  const std::vector<RowStatus> statuses = {RowStatus::New, RowStatus::AlreadyInstalled,
+                                           RowStatus::New, RowStatus::Bundled,
+                                           RowStatus::Manual};
+
+  EXPECT_EQ(downloadSize(plan, statuses, Destination::ExistingProfile, {}), 37);
+  EXPECT_EQ(downloadSize(plan, statuses, Destination::ExistingProfile, {{0, 1}}), 17);
+  // a new instance has none of the mods
+  EXPECT_EQ(downloadSize(plan, statuses, Destination::NewInstance, {{0, 1}}), 57);
 }
 
 TEST(ImportReview, SameGameAndPath)
@@ -225,10 +268,10 @@ TEST(ImportReview, LaunchKeyAlreadyPresent)
       launchKey(game + "/skse64_loader.exe", "-forcesteamloader", game), existing));
 
   // other arguments, another working directory, another program
-  EXPECT_FALSE(alreadyPresent(
-      launchKey(game + "/skse64_loader.exe", "-other", game), existing));
-  EXPECT_FALSE(alreadyPresent(
-      launchKey(game + "/skse64_loader.exe", "", game + "/sub"), existing));
+  EXPECT_FALSE(
+      alreadyPresent(launchKey(game + "/skse64_loader.exe", "-other", game), existing));
+  EXPECT_FALSE(alreadyPresent(launchKey(game + "/skse64_loader.exe", "", game + "/sub"),
+                              existing));
   EXPECT_FALSE(alreadyPresent(launchKey(game + "/SkyrimSE.exe", "", game), existing));
   EXPECT_FALSE(alreadyPresent(launchKey(game + "/skse64_loader.exe", "", game), {}));
 }

@@ -443,7 +443,7 @@ void MOApplication::externalMessage(const QString& message)
     } else {
       m_core->downloadRequestedMODL(message);
     }
-  } else if (modlists::isMo2ListPath(message) && QFileInfo(message).isFile()) {
+  } else if (modlists::isMo2ListPath(message)) {
     // a .mo2list opened from the file manager
     MainWindow* window = nullptr;
     for (auto* w : QApplication::topLevelWidgets()) {

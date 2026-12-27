@@ -178,9 +178,10 @@ std::optional<int> CommandLine::process(const std::wstring& line)
           m_nxmLink = qs;
         } else if (ModlLink::isModlLink(qs)) {
           m_modlLink = qs;
-        } else if (modlists::isMo2ListPath(qs) && QFileInfo(qs).isFile()) {
+        } else if (modlists::isMo2ListPath(qs)) {
           // a .mo2list opened from the file manager; absolute because the primary
-          // instance may have another working directory
+          // instance may have another working directory; the import tells when it does
+          // not exist
           m_mo2list = QFileInfo(qs).absoluteFilePath();
         } else {
           // assume an executable name/binary

@@ -116,6 +116,26 @@ int nexusClicks(const Plan& plan, const std::vector<RowStatus>& statuses,
   return clicks;
 }
 
+qint64 downloadSize(const Plan& plan, const std::vector<RowStatus>& statuses,
+                    Destination destination, const std::set<SourceRef>& reusable)
+{
+  qint64 total = 0;
+  for (std::size_t e = 0; e < plan.mods.size() && e < statuses.size(); ++e) {
+    const ModEntry& entry = plan.mods[e];
+    if (!installsEntry(entry, statuses[e], destination, std::nullopt)) {
+      continue;
+    }
+    for (std::size_t s = 0; s < entry.sources.size(); ++s) {
+      const Source& source = entry.sources[s];
+      if (source.kind != SourceKind::Bundled && source.size > 0 &&
+          !reusable.count({static_cast<int>(e), static_cast<int>(s)})) {
+        total += source.size;
+      }
+    }
+  }
+  return total;
+}
+
 QString downloadsFooter(bool premium, int clicks)
 {
   if (premium) {
@@ -199,7 +219,8 @@ bool hasExecutableContent(const std::vector<ExecFinding>& findings,
 }
 
 QString executableContentText(const std::vector<ExecFinding>& findings,
-                              const std::vector<ExecutableEntry>& executables)
+                              const std::vector<ExecutableEntry>& executables,
+                              const std::set<std::size_t>& present)
 {
   QStringList lines;
 
@@ -224,13 +245,21 @@ QString executableContentText(const std::vector<ExecFinding>& findings,
     }
   }
 
-  if (!executables.empty()) {
-    if (!lines.isEmpty()) {
-      lines << QString();
-    }
-    lines << tr("Executables the import adds to the list (never run by the import):");
-    for (const auto& exe : executables) {
-      const auto env = splitImportedEnvironment(exe.environment);
+  const auto section = [&](const QString& title, bool listPresent) {
+    bool first = true;
+    for (std::size_t i = 0; i < executables.size(); ++i) {
+      if (present.contains(i) != listPresent) {
+        continue;
+      }
+      if (first) {
+        if (!lines.isEmpty()) {
+          lines << QString();
+        }
+        lines << title;
+        first = false;
+      }
+      const auto& exe = executables[i];
+      const auto env  = splitImportedEnvironment(exe.environment);
       lines << QString("  %1").arg(exe.title);
       lines << tr("    Binary: %1").arg(exe.binary);
       lines << tr("    Arguments: %1").arg(exe.arguments);
@@ -242,7 +271,12 @@ QString executableContentText(const std::vector<ExecFinding>& findings,
         lines << tr("    Environment left out: %1").arg(env.dropped.join(", "));
       }
     }
-  }
+  };
+  section(tr("Executables the import adds to the list (never run by the import):"),
+          false);
+  section(tr("Executables you already have (not added; they get the environment and "
+             "the Proton of the list only if yours have none):"),
+          true);
 
   return lines.join('\n');
 }

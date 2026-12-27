@@ -48,9 +48,9 @@ TEST(PathMarkers, EmptyFieldsSkipped)
 TEST(PathMarkers, RoundTrip)
 {
   PathMarkers m2;
-  m2.home     = "/home/v";
-  m2.game     = "/mnt/g/Skyrim";
-  m2.instance = "/home/v/inst";
+  m2.home      = "/home/v";
+  m2.game      = "/mnt/g/Skyrim";
+  m2.instance  = "/home/v/inst";
   const auto t = QStringLiteral(
       "/home/u/Games/Skyrim/Data;/home/u/.local/share/ModOrganizer/SSE/mods;/home/u/x");
   EXPECT_EQ(fromMarkers(toMarkers(t, sample()), m2),
@@ -79,14 +79,13 @@ TEST(PathMarkers, FindLeaks)
 TEST(PathMarkers, WineRoundTripAtEveryBoundary)
 {
   PathMarkers m2;
-  m2.home     = "/home/v";
-  m2.game     = "/mnt/g/Skyrim";
-  m2.instance = "/home/v/inst";
+  m2.home           = "/home/v";
+  m2.game           = "/mnt/g/Skyrim";
+  m2.instance       = "/home/v/inst";
   const char* in[]  = {"Path=Z:\\home\\u\\Games\\Skyrim",
                        "Path=\"Z:\\home\\u\\Games\\Skyrim\" x",
                        "Path=Z:\\home\\u\\Games\\Skyrim;other"};
-  const char* out[] = {"Path=Z:\\mnt\\g\\Skyrim",
-                       "Path=\"Z:\\mnt\\g\\Skyrim\" x",
+  const char* out[] = {"Path=Z:\\mnt\\g\\Skyrim", "Path=\"Z:\\mnt\\g\\Skyrim\" x",
                        "Path=Z:\\mnt\\g\\Skyrim;other"};
   for (int i = 0; i < 3; ++i) {
     EXPECT_EQ(fromMarkers(toMarkers(in[i], sample()), m2), out[i]) << i;
@@ -106,4 +105,27 @@ TEST(PathMarkers, LeftBoundary)
   EXPECT_EQ(toMarkers("/mnt/home/u/x", sample()), "/mnt/home/u/x");
   EXPECT_EQ(toMarkers("abcZ:\\home\\u\\x", sample()), "abcZ:\\home\\u\\x");
   EXPECT_EQ(toMarkers("x=/home/u/x", sample()), "x=%HOME%/x");
+}
+
+TEST(PathMarkers, LeaksInAnySpellingOfTheHome)
+{
+  const QString home = "/home/fabio";
+  for (const char* line :
+       {"p=Z:\\home\\fabio\\x", "p=Z:\\\\home\\\\fabio\\\\x", "p=//home//fabio/x",
+        "p=/run/host/home/fabio/x", "p=abc/home/fabio", "p=z:/HOME/Fabio"}) {
+    EXPECT_EQ(findLeaks("f.ini", line, "", home).size(), 1u) << line;
+  }
+  for (const char* line : {"p=/home/fabiola/x", "p=/home", "p=home\\user"}) {
+    EXPECT_TRUE(findLeaks("f.ini", line, "", home).empty()) << line;
+  }
+  EXPECT_TRUE(findLeaks("f.ini", "p=/usr/bin", "", "/").empty());
+}
+
+TEST(PathMarkers, WineMarkerNeedsALeftBoundary)
+{
+  PathMarkers m;
+  m.game = "/mnt/g/Skyrim";
+  EXPECT_EQ(fromMarkers("Z:%GAME%", m), "Z:\\mnt\\g\\Skyrim");
+  EXPECT_EQ(fromMarkers("\"Z:%GAME%", m), "\"Z:\\mnt\\g\\Skyrim");
+  EXPECT_EQ(fromMarkers("xyz:%GAME%", m), "xyz:/mnt/g/Skyrim");
 }

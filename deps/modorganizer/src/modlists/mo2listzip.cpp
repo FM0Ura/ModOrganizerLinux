@@ -5,6 +5,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -21,95 +22,96 @@ namespace modlists
 namespace
 {
 
-QZipReader* reader(const std::shared_ptr<void>& p)
-{
-  return static_cast<QZipReader*>(p.get());
-}
-
-[[noreturn]] void invalid(const QString& message)
-{
-  throw PlanError(PlanError::Kind::Invalid, message);
-}
-
-bool unsafeEntry(const QString& name)
-{
-  if (name.isEmpty() || name.startsWith('/') || name.startsWith('\\')) {
-    return true;
+  QZipReader* reader(const std::shared_ptr<void>& p)
+  {
+    return static_cast<QZipReader*>(p.get());
   }
-  // drive letter, with either slash or none after it
-  if (name.size() >= 2 && name[1] == ':' && name[0].isLetter()) {
-    return true;
+
+  [[noreturn]] void invalid(const QString& message)
+  {
+    throw PlanError(PlanError::Kind::Invalid, message);
   }
-  if (name.contains(':')) {
-    return true;
+
+  bool unsafeEntry(const QString& name)
+  {
+    if (name.isEmpty() || name.startsWith('/') || name.startsWith('\\')) {
+      return true;
+    }
+    // drive letter, with either slash or none after it
+    if (name.size() >= 2 && name[1] == ':' && name[0].isLetter()) {
+      return true;
+    }
+    if (name.contains(':')) {
+      return true;
+    }
+    const auto parts = name.split(QRegularExpression("[/\\\\]"));
+    return parts.contains("..");
   }
-  const auto parts = name.split(QRegularExpression("[/\\\\]"));
-  return parts.contains("..");
-}
 
-bool hasMagic(const QByteArray& data)
-{
-  return data.startsWith("MZ") || data.startsWith("#!") ||
-         data.startsWith("\x7f"
-                         "ELF");
-}
-
-const QSet<QString>& nativeExtensions()
-{
-  static const QSet<QString> set = {
-      "dll", "exe", "bat", "cmd",     "sh",  "ps1", "py",  "so",
-      "jar", "vbs", "asi", "pyw",     "pyc", "com", "scr", "msi",
-      "reg", "lnk", "desktop", "dylib", "cpl", "appimage"};
-  return set;
-}
-
-const QSet<QString>& dataExtensions()
-{
-  static const QSet<QString> set = {
-      "esp", "esm", "esl", "bsa", "ba2", "dds", "png", "jpg", "jpeg", "tga", "nif", "hkx",
-      "wav", "xwm", "fuz", "lip", "txt", "ini", "json", "xml", "pex", "psc", "seq", "tri",
-      "egm", "bik", "swf", "ttf", "otf"};
-  return set;
-}
-
-void replaceFile(const QString& from, const QString& to)
-{
-  std::error_code ec;
-  std::filesystem::rename(from.toStdString(), to.toStdString(), ec);
-  if (ec) {
-    QFile::remove(from);
-    throw std::runtime_error("Cannot create " + to.toStdString());
+  bool hasMagic(const QByteArray& data)
+  {
+    return data.startsWith("MZ") || data.startsWith("#!") ||
+           data.startsWith("\x7f"
+                           "ELF");
   }
-}
 
-bool hasMarker(const QString& value)
-{
-  return value.contains("%INSTANCE%") || value.contains("%GAME%") ||
-         value.contains("%PROTON_PREFIX%") || value.contains("%HOME%");
-}
+  const QSet<QString>& nativeExtensions()
+  {
+    static const QSet<QString> set = {
+        "dll", "exe", "bat",     "cmd",   "sh",  "ps1",     "py",  "so",
+        "jar", "vbs", "asi",     "pyw",   "pyc", "com",     "scr", "msi",
+        "reg", "lnk", "desktop", "dylib", "cpl", "appimage"};
+    return set;
+  }
 
-// the extension counts only when it ends the value or is followed by something that
-// cannot continue an identifier (".sh" in "run.sh", not in ".shader")
-bool hasCodeExtension(const QString& value)
-{
-  for (const char* ext :
-       {".dll", ".exe", ".so", ".asi", ".bat", ".cmd", ".sh", ".ps1"}) {
-    const QLatin1String needle(ext);
-    int from = 0;
-    for (;;) {
-      const int i = value.indexOf(needle, from, Qt::CaseInsensitive);
-      if (i < 0) {
-        break;
-      }
-      const int end = i + needle.size();
-      if (end >= value.size() || !(value[end].isLetterOrNumber() || value[end] == '_')) {
-        return true;
-      }
-      from = i + 1;
+  const QSet<QString>& dataExtensions()
+  {
+    static const QSet<QString> set = {
+        "esp", "esm", "esl", "bsa", "ba2", "dds", "png", "jpg", "jpeg", "tga",
+        "nif", "hkx", "wav", "xwm", "fuz", "lip", "txt", "ini", "json", "xml",
+        "pex", "psc", "seq", "tri", "egm", "bik", "swf", "ttf", "otf"};
+    return set;
+  }
+
+  void replaceFile(const QString& from, const QString& to)
+  {
+    std::error_code ec;
+    std::filesystem::rename(from.toStdString(), to.toStdString(), ec);
+    if (ec) {
+      QFile::remove(from);
+      throw std::runtime_error("Cannot create " + to.toStdString());
     }
   }
-  return false;
-}
+
+  bool hasMarker(const QString& value)
+  {
+    return value.contains("%INSTANCE%") || value.contains("%GAME%") ||
+           value.contains("%PROTON_PREFIX%") || value.contains("%HOME%");
+  }
+
+  // the extension counts only when it ends the value or is followed by something that
+  // cannot continue an identifier (".sh" in "run.sh", not in ".shader")
+  bool hasCodeExtension(const QString& value)
+  {
+    for (const char* ext :
+         {".dll", ".exe", ".so", ".asi", ".bat", ".cmd", ".sh", ".ps1"}) {
+      const QLatin1String needle(ext);
+      int from = 0;
+      for (;;) {
+        const int i = value.indexOf(needle, from, Qt::CaseInsensitive);
+        if (i < 0) {
+          break;
+        }
+        const int end = i + needle.size();
+        if (end >= value.size() ||
+            !(value[end].isLetterOrNumber() || value[end] == '_')) {
+          return true;
+        }
+        from = i + 1;
+      }
+    }
+    return false;
+  }
 
 }  // namespace
 
@@ -332,6 +334,17 @@ void Mo2ListPackage::extractBundled(const QString& bundledDir,
   }
   const QString rootPath = QDir::cleanPath(root.absolutePath());
 
+  // left by an extraction that did not finish (Mod Organizer was killed)
+  QStringList stale;
+  QDirIterator it(rootPath, {".mo2list-tmp-??????"}, QDir::Files | QDir::Hidden,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    stale.append(it.next());
+  }
+  for (const auto& path : stale) {
+    QFile::remove(path);
+  }
+
   for (const auto& rel : bundledEntries(bundledDir)) {
     const QString target = QDir::cleanPath(rootPath + "/" + rel);
     if (!target.startsWith(rootPath + "/")) {
@@ -360,6 +373,9 @@ void Mo2ListPackage::extractBundled(const QString& bundledDir,
       QFile::remove(part);
       throw std::runtime_error("Cannot write " + target.toStdString());
     }
+    // QTemporaryFile makes it readable by the user only
+    file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup |
+                        QFile::ReadOther);
     file.close();
     replaceFile(part, target);
   }
@@ -400,8 +416,7 @@ std::vector<ExecFinding> findExecutableContent(const Mo2ListPackage& package)
     if (!entry.startsWith("profile/") || !entry.endsWith(".ini", Qt::CaseInsensitive)) {
       continue;
     }
-    const auto lines =
-        QString::fromUtf8(package.entryData(entry)).split('\n');
+    const auto lines = QString::fromUtf8(package.entryData(entry)).split('\n');
     for (const auto& raw : lines) {
       const QString line = raw.trimmed();
       const int eq       = line.indexOf('=');

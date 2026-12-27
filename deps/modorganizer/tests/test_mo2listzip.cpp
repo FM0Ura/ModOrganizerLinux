@@ -7,8 +7,8 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 
-#include <QtCore/private/qzipwriter_p.h>
 #include <QDataStream>
+#include <QtCore/private/qzipwriter_p.h>
 
 #include "modlists/mo2listzip.h"
 
@@ -41,14 +41,15 @@ void writeFile(const QString& path, const QByteArray& data)
 
 QByteArray manifest(int schema = 1)
 {
-  auto json                = toJson(makePlan());
-  json["schemaVersion"]    = schema;
+  auto json             = toJson(makePlan());
+  json["schemaVersion"] = schema;
   return QJsonDocument(json).toJson();
 }
 
 // bundled/<dir>/<file> from a plan with one executable and one INI
-QString makePackage(const QTemporaryDir& tmp, const std::map<QString, QByteArray>& files,
-                    const Plan& plan, const std::map<QString, QByteArray>& profile = {})
+QString makePackage(const QTemporaryDir& tmp,
+                    const std::map<QString, QByteArray>& files, const Plan& plan,
+                    const std::map<QString, QByteArray>& profile = {})
 {
   PackageInput in;
   in.plan         = plan;
@@ -63,7 +64,6 @@ QString makePackage(const QTemporaryDir& tmp, const std::map<QString, QByteArray
   writeMo2List(out, in);
   return out;
 }
-
 
 // Hostile archives are assembled by hand (stored entries, local headers + central
 // directory), because QZipWriter normalizes names. `declared` overrides the size in the
@@ -94,7 +94,8 @@ QByteArray rawZip(const std::vector<RawEntry>& entries)
   for (const auto& e : entries) {
     const quint32 offset = static_cast<quint32>(out.size());
     const quint32 crc    = crc32(e.data);
-    const quint32 size   = static_cast<quint32>(e.declared >= 0 ? e.declared : e.data.size());
+    const quint32 size =
+        static_cast<quint32>(e.declared >= 0 ? e.declared : e.data.size());
     o << quint32(0x04034b50) << quint16(20) << quint16(0) << quint16(0) << quint16(0)
       << quint16(0x21) << crc << quint32(e.data.size()) << quint32(e.data.size())
       << quint16(e.name.size()) << quint16(0);
@@ -128,10 +129,10 @@ TEST(Mo2ListZip, WriteThenOpen)
 {
   QTemporaryDir tmp;
   PackageInput in;
-  in.plan                           = makePlan();
-  in.profileFiles["Skyrim.ini"]     = "[General]\nsLanguage=ENGLISH\n";
-  in.readme                         = "# Hello\n";
-  const QString path                = tmp.filePath("a.mo2list");
+  in.plan                       = makePlan();
+  in.profileFiles["Skyrim.ini"] = "[General]\nsLanguage=ENGLISH\n";
+  in.readme                     = "# Hello\n";
+  const QString path            = tmp.filePath("a.mo2list");
   writeMo2List(path, in);
 
   EXPECT_FALSE(QFile::exists(path + ".part"));
@@ -163,11 +164,31 @@ TEST(Mo2ListZip, BundledNameRoundTrip)
   EXPECT_EQ(f.readAll(), QByteArray("hi"));
 }
 
+TEST(Mo2ListZip, ExtractRemovesTheLeftoversOfAnotherExtraction)
+{
+  QTemporaryDir tmp;
+  const auto path    = rawPackage(tmp, {{"bundled/m/sub/a.txt", "abc", -1}});
+  const auto pkg     = Mo2ListPackage::open(path);
+  const QString dest = tmp.filePath("dest");
+  QDir().mkpath(dest + "/sub");
+  for (const char* name : {"/sub/.mo2list-tmp-AbC123", "/keep.txt"}) {
+    QFile f(dest + name);
+    ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+  }
+
+  pkg.extractBundled("m", dest);
+  EXPECT_EQ(QDir(dest + "/sub").entryList(QDir::Files | QDir::Hidden),
+            QStringList{"a.txt"});
+  EXPECT_TRUE(QFile::exists(dest + "/keep.txt"));
+  EXPECT_TRUE(QFile::permissions(dest + "/sub/a.txt") & QFile::ReadOther);
+}
+
 TEST(Mo2ListZip, RejectsTraversal)
 {
   QTemporaryDir tmp;
   // names QZipReader keeps verbatim
-  const QStringList bad = {"bundled/m/sub/../../x", "a\\..\\b", "\\abs", "C:/x", "C:\\x"};
+  const QStringList bad = {"bundled/m/sub/../../x", "a\\..\\b", "\\abs", "C:/x",
+                           "C:\\x"};
   for (const auto& entry : bad) {
     const auto path = rawPackage(tmp, {{entry.toUtf8(), "x", -1}});
     try {
@@ -226,7 +247,8 @@ TEST(Mo2ListZip, RejectsSymlinkDuplicateAndLimits)
   EXPECT_THROW(Mo2ListPackage::open(none), PlanError);
 
   // a second manifest.json and a repeated name
-  for (const QByteArray& name : {QByteArray("manifest.json"), QByteArray("bundled/m/a")}) {
+  for (const QByteArray& name :
+       {QByteArray("manifest.json"), QByteArray("bundled/m/a")}) {
     const auto path = rawPackage(tmp, {{"bundled/m/a", "1", -1}, {name, "2", -1}});
     try {
       Mo2ListPackage::open(path);
@@ -276,14 +298,14 @@ TEST(Mo2ListZip, FindsExecutableContent)
   e.environment = {"A=1"};
   plan.executables.push_back(e);
 
-  const auto path = makePackage(
-      tmp,
-      {{"m/x.dll", "data"},
-       {"m/noext", QByteArray("\x7f"
-                              "ELF....")},
-       {"m/a.esp", "TES4"},
-       {"m/t.dds", "DDS "}},
-      plan, {{"Skyrim.ini", "[Plugins]\nsDLL=foo.dll\nsOk=1\n"}});
+  const auto path =
+      makePackage(tmp,
+                  {{"m/x.dll", "data"},
+                   {"m/noext", QByteArray("\x7f"
+                                          "ELF....")},
+                   {"m/a.esp", "TES4"},
+                   {"m/t.dds", "DDS "}},
+                  plan, {{"Skyrim.ini", "[Plugins]\nsDLL=foo.dll\nsOk=1\n"}});
   const auto found = findExecutableContent(Mo2ListPackage::open(path));
 
   int native = 0, exec = 0, ini = 0;
@@ -308,8 +330,8 @@ TEST(Mo2ListZip, FindsExecutableContent)
   EXPECT_EQ(ini, 1);
 
   QTemporaryDir tmp2;
-  const auto clean = makePackage(tmp2, {{"m/a.esp", "TES4"}, {"m/t.dds", "DDS "}},
-                                 makePlan());
+  const auto clean =
+      makePackage(tmp2, {{"m/a.esp", "TES4"}, {"m/t.dds", "DDS "}}, makePlan());
   EXPECT_TRUE(findExecutableContent(Mo2ListPackage::open(clean)).empty());
 }
 
@@ -317,22 +339,25 @@ TEST(Mo2ListZip, FindsMoreExecutableContent)
 {
   QTemporaryDir tmp;
   const auto path = rawPackage(
-      tmp,
-      {{"bundled/m/a.asi", "x", -1},
-       {"bundled/m/mz", "MZ..", -1},
-       {"bundled/m/script", "#!/bin/sh\n", -1},
-       {"bundled/m/huge.bin", "abcd", MaxScanSize + 1},
-       {"bundled/m/huge.dds", "abcd", MaxScanSize + 1},
-       {"bundled/m/plain.txt", "DATA", -1},
-       {"bundled/m/disguised.dds", "MZ..", -1},
-       {"bundled/m/real.dds", "DDS ", -1},
-       {"profile/Skyrim.ini",
-        "[A]\nk=%GAME%/x\nrun=tool.exe\nok=1\nsShader=foo.shader\nx=run.sh\ny=\"a.dll\" \n", -1}});
+      tmp, {{"bundled/m/a.asi", "x", -1},
+            {"bundled/m/mz", "MZ..", -1},
+            {"bundled/m/script", "#!/bin/sh\n", -1},
+            {"bundled/m/huge.bin", "abcd", MaxScanSize + 1},
+            {"bundled/m/huge.dds", "abcd", MaxScanSize + 1},
+            {"bundled/m/plain.txt", "DATA", -1},
+            {"bundled/m/disguised.dds", "MZ..", -1},
+            {"bundled/m/real.dds", "DDS ", -1},
+            {"profile/Skyrim.ini",
+             "[A]\nk=%GAME%/"
+             "x\nrun=tool.exe\nok=1\nsShader=foo.shader\nx=run.sh\ny=\"a.dll\" \n",
+             -1}});
   const auto found = findExecutableContent(Mo2ListPackage::open(path));
 
-  auto has = [&](ExecFinding::Kind kind, const QString& what, const QString& detail = {}) {
+  auto has = [&](ExecFinding::Kind kind, const QString& what,
+                 const QString& detail = {}) {
     for (const auto& f : found) {
-      if (f.kind == kind && f.what == what && (detail.isEmpty() || f.detail == detail)) {
+      if (f.kind == kind && f.what == what &&
+          (detail.isEmpty() || f.detail == detail)) {
         return true;
       }
     }
@@ -340,19 +365,23 @@ TEST(Mo2ListZip, FindsMoreExecutableContent)
   };
   EXPECT_TRUE(has(ExecFinding::Kind::NativeFile, "bundled/m/a.asi"));
   EXPECT_TRUE(has(ExecFinding::Kind::NativeFile, "bundled/m/mz", "executable header"));
-  EXPECT_TRUE(has(ExecFinding::Kind::NativeFile, "bundled/m/script", "executable header"));
-  EXPECT_TRUE(has(ExecFinding::Kind::NativeFile, "bundled/m/huge.bin", "too large to scan"));
+  EXPECT_TRUE(
+      has(ExecFinding::Kind::NativeFile, "bundled/m/script", "executable header"));
+  EXPECT_TRUE(
+      has(ExecFinding::Kind::NativeFile, "bundled/m/huge.bin", "too large to scan"));
   EXPECT_FALSE(has(ExecFinding::Kind::NativeFile, "bundled/m/huge.dds"));
   EXPECT_FALSE(has(ExecFinding::Kind::NativeFile, "bundled/m/plain.txt"));
   EXPECT_TRUE(has(ExecFinding::Kind::NativeFile, "bundled/m/disguised.dds",
                   "executable header"));
   EXPECT_FALSE(has(ExecFinding::Kind::NativeFile, "bundled/m/real.dds"));
-  EXPECT_FALSE(has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini",
-                   "sShader=foo.shader"));
+  EXPECT_FALSE(
+      has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "sShader=foo.shader"));
   EXPECT_TRUE(has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "x=run.sh"));
-  EXPECT_TRUE(has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "y=\"a.dll\""));
+  EXPECT_TRUE(
+      has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "y=\"a.dll\""));
   EXPECT_TRUE(has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "k=%GAME%/x"));
-  EXPECT_TRUE(has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "run=tool.exe"));
+  EXPECT_TRUE(
+      has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "run=tool.exe"));
   EXPECT_FALSE(has(ExecFinding::Kind::IniLoadsCode, "profile/Skyrim.ini", "ok=1"));
 }
 
@@ -360,8 +389,8 @@ TEST(Mo2ListZip, ExtractRefusesShortData)
 {
   // declared size larger than the stored data: fileData cannot deliver it
   QTemporaryDir tmp;
-  const auto path = rawPackage(tmp, {{"bundled/m/a.txt", "abc", 10}});
-  const auto pkg  = Mo2ListPackage::open(path);
+  const auto path    = rawPackage(tmp, {{"bundled/m/a.txt", "abc", 10}});
+  const auto pkg     = Mo2ListPackage::open(path);
   const QString dest = tmp.filePath("dest");
   EXPECT_THROW(pkg.extractBundled("m", dest), std::runtime_error);
   EXPECT_FALSE(QFile::exists(dest + "/a.txt"));
@@ -392,8 +421,9 @@ TEST(Mo2ListZip, WriteKeepsOldFileOnFailure)
 TEST(Mo2ListZip, ExtractKeepsBothAAndAPart)
 {
   QTemporaryDir tmp;
-  const auto path = rawPackage(tmp, {{"bundled/m/a", "one", -1}, {"bundled/m/a.part", "two", -1}});
-  const auto pkg  = Mo2ListPackage::open(path);
+  const auto path =
+      rawPackage(tmp, {{"bundled/m/a", "one", -1}, {"bundled/m/a.part", "two", -1}});
+  const auto pkg     = Mo2ListPackage::open(path);
   const QString dest = tmp.filePath("dest");
   pkg.extractBundled("m", dest);
   auto read = [&](const QString& n) {
@@ -410,7 +440,8 @@ namespace
 {
 
 // tests/fixtures/modlists/small.mo2list, see tests/fixtures/modlists/README.md
-const QString FixturePath = QStringLiteral(MO2_TESTS_FIXTURES "/modlists/small.mo2list");
+const QString FixturePath =
+    QStringLiteral(MO2_TESTS_FIXTURES "/modlists/small.mo2list");
 
 Source nexusSource(int modId, int fileId)
 {
@@ -461,8 +492,8 @@ TEST(Mo2ListZip, DISABLED_WriteFixture)
   ModEntry bundled;
   bundled.name = notes;
   Source b;
-  b.kind       = SourceKind::Bundled;
-  b.bundledDir = bundledDirName(notes);
+  b.kind          = SourceKind::Bundled;
+  b.bundledDir    = bundledDirName(notes);
   bundled.sources = {b};
   p.mods.push_back(bundled);
 

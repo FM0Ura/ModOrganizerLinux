@@ -21,14 +21,14 @@ QJsonArray fomodChoices()
 Plan makePlan()
 {
   Plan p;
-  p.header.name                = "My list";
-  p.header.author              = "someone";
-  p.header.version             = "1.2";
-  p.header.gameName            = "SkyrimSE";
-  p.header.nexusDomain         = "skyrimspecialedition";
-  p.header.origin              = "mo2list";
-  p.header.collectionSlug      = "abc123";
-  p.header.collectionRevision  = 4;
+  p.header.name               = "My list";
+  p.header.author             = "someone";
+  p.header.version            = "1.2";
+  p.header.gameName           = "SkyrimSE";
+  p.header.nexusDomain        = "skyrimspecialedition";
+  p.header.origin             = "mo2list";
+  p.header.collectionSlug     = "abc123";
+  p.header.collectionRevision = 4;
 
   ModEntry sep;
   sep.name        = "Textures_separator";
@@ -36,12 +36,12 @@ Plan makePlan()
   p.mods.push_back(sep);
 
   ModEntry m;
-  m.name            = "Cool Mod";
-  m.version         = "3.0";
-  m.optional        = true;
-  m.enabled         = false;
-  m.phase           = 2;
-  m.vortexModType   = "dinput";
+  m.name          = "Cool Mod";
+  m.version       = "3.0";
+  m.optional      = true;
+  m.enabled       = false;
+  m.phase         = 2;
+  m.vortexModType = "dinput";
   Source n1;
   n1.kind   = SourceKind::Nexus;
   n1.modId  = 100;
@@ -71,8 +71,8 @@ Plan makePlan()
 
   p.rules.push_back({"Second", "after", "Cool Mod"});
 
-  p.plugins          = {{"a.esp", true}, {"b.esp", false}};
-  p.pluginsUseLoot   = false;
+  p.plugins            = {{"a.esp", true}, {"b.esp", false}};
+  p.pluginsUseLoot     = false;
   p.profile.localInis  = false;
   p.profile.localSaves = true;
   p.profile.iniFiles   = {"skyrim.ini", "skyrimprefs.ini"};
@@ -171,7 +171,7 @@ TEST(ModlistPlan, RoundTrip)
 
 TEST(ModlistPlan, NewerSchemaRejected)
 {
-  QJsonObject o = toJson(makePlan());
+  QJsonObject o      = toJson(makePlan());
   o["schemaVersion"] = 2;
   try {
     fromJson(o);
@@ -183,16 +183,16 @@ TEST(ModlistPlan, NewerSchemaRejected)
 
 TEST(ModlistPlan, UnknownSourceFailsLoud)
 {
-  QJsonObject o    = toJson(makePlan());
-  QJsonArray mods  = o["mods"].toArray();
-  QJsonObject mod  = mods[1].toObject();
-  QJsonArray srcs  = mod["sources"].toArray();
-  QJsonObject src  = srcs[0].toObject();
-  src["type"]      = "wabbajack";
-  srcs[0]          = src;
-  mod["sources"]   = srcs;
-  mods[1]          = mod;
-  o["mods"]        = mods;
+  QJsonObject o   = toJson(makePlan());
+  QJsonArray mods = o["mods"].toArray();
+  QJsonObject mod = mods[1].toObject();
+  QJsonArray srcs = mod["sources"].toArray();
+  QJsonObject src = srcs[0].toObject();
+  src["type"]     = "wabbajack";
+  srcs[0]         = src;
+  mod["sources"]  = srcs;
+  mods[1]         = mod;
+  o["mods"]       = mods;
   try {
     fromJson(o);
     FAIL() << "expected PlanError";
@@ -208,12 +208,42 @@ TEST(ModlistPlan, MissingRequiredField)
   QJsonArray mods = o["mods"].toArray();
   QJsonObject mod = mods[1].toObject();
   mod.remove("name");
-  mods[1] = mod;
+  mods[1]   = mod;
   o["mods"] = mods;
   try {
     fromJson(o);
     FAIL() << "expected PlanError";
   } catch (const PlanError& e) {
     EXPECT_EQ(e.kind(), PlanError::Kind::Invalid);
+  }
+}
+
+TEST(ModlistPlan, WrongTypesFailLoud)
+{
+  const QJsonObject valid{{"schemaVersion", 1}, {"name", "List"}};
+  EXPECT_NO_THROW(fromJson(valid));
+
+  const std::pair<const char*, QJsonValue> wrong[] = {
+      {"mods", QJsonObject{}},
+      {"mods", QJsonArray{"Alpha"}},
+      {"mods", QJsonArray{QJsonObject{{"name", "A"}, {"sources", "nexus"}}}},
+      {"rules", "none"},
+      {"plugins", QJsonArray{}},
+      {"plugins", QJsonObject{{"list", QJsonObject{}}}},
+      {"profile", "Default"},
+      {"profile", QJsonObject{{"iniFiles", "a.ini"}}},
+      {"executables", QJsonArray{1}},
+      {"executables",
+       QJsonArray{QJsonObject{
+           {"title", "a"}, {"binary", "b"}, {"environment", QJsonArray{1}}}}}};
+  for (const auto& [key, value] : wrong) {
+    QJsonObject o = valid;
+    o[key]        = value;
+    try {
+      fromJson(o);
+      ADD_FAILURE() << "accepted " << key;
+    } catch (const PlanError& e) {
+      EXPECT_EQ(e.kind(), PlanError::Kind::Invalid) << key;
+    }
   }
 }

@@ -104,6 +104,9 @@ PendingImport pendingFromJson(const QJsonObject& o)
   p.sourceDownloadsDir = o["sourceDownloadsDir"].toString();
   p.installedEntries   = intVector(o["installedEntries"], "installedEntries");
 
+  if (o.contains("versionChoices") && !o["versionChoices"].isObject()) {
+    throw invalid("versionChoices is not an object");
+  }
   const QJsonObject choices = o["versionChoices"].toObject();
   for (auto it = choices.begin(); it != choices.end(); ++it) {
     bool ok         = false;
