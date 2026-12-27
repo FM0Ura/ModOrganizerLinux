@@ -21,6 +21,10 @@ along with Mod Organizer.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "installationmanager.h"
 
+#ifndef _WIN32
+#include "linux/privatetemp_linux.h"
+#endif
+
 #include "categories.h"
 #include "filesystemutilities.h"
 #include "iplugininstallercustom.h"
@@ -260,6 +264,17 @@ bool InstallationManager::extractFiles(QString extractPath, QString title,
   return true;
 }
 
+// where the archives are extracted for the installers: a private directory on Linux
+// (privatetemp_linux.h), the temporary directory of the user on Windows
+static QString extractionDirectory()
+{
+#ifdef _WIN32
+  return QDir::tempPath();
+#else
+  return privatetemp::path();
+#endif
+}
+
 QString InstallationManager::extractFile(std::shared_ptr<const FileTreeEntry> entry,
                                          bool silent)
 {
@@ -282,14 +297,15 @@ QStringList InstallationManager::extractFiles(
 
   // Retrieve the file path:
   QStringList result;
+  const QString directory = extractionDirectory();
 
   for (auto& entry : files) {
     auto path = normalizeSeparators(entry->path());
-    result.append(QDir::tempPath().append("/").append(path));
+    result.append(QString(directory).append("/").append(path));
     m_TempFilesToDelete.insert(path);
   }
 
-  if (!extractFiles(QDir::tempPath(), tr("Extracting files"), false, silent)) {
+  if (!extractFiles(directory, tr("Extracting files"), false, silent)) {
     return QStringList();
   }
 
@@ -301,7 +317,7 @@ InstallationManager::createFile(std::shared_ptr<const MOBase::FileTreeEntry> ent
 {
   // Use QTemporaryFile to create the temporary file with the given template:
   QTemporaryFile tempFile(
-      QDir::cleanPath(QDir::tempPath() + QDir::separator() + "mo2-install"));
+      QDir::cleanPath(extractionDirectory() + QDir::separator() + "mo2-install"));
 
   // Turn-off autoRemove otherwise the file is deleted when destructor is called:
   tempFile.setAutoRemove(false);
@@ -316,7 +332,7 @@ InstallationManager::createFile(std::shared_ptr<const MOBase::FileTreeEntry> ent
   const QString absPath = tempFile.fileName();
 
   m_CreatedFiles[entry] = absPath;
-  m_TempFilesToDelete.insert(QDir::temp().relativeFilePath(absPath));
+  m_TempFilesToDelete.insert(QDir(extractionDirectory()).relativeFilePath(absPath));
 
   // Returns the path with native separators:
   return QDir::toNativeSeparators(absPath);
@@ -676,7 +692,7 @@ void InstallationManager::postInstallCleanup()
   // TODO: this doesn't yet remove directories. Also, the files may be left there if
   // this point isn't reached
   for (const QString& tempFile : m_TempFilesToDelete) {
-    QFileInfo fileInfo(QDir::tempPath() + "/" + tempFile);
+    QFileInfo fileInfo(extractionDirectory() + "/" + tempFile);
     if (fileInfo.exists()) {
       if (!fileInfo.isReadable() || !fileInfo.isWritable()) {
         QFile::setPermissions(fileInfo.absoluteFilePath(),

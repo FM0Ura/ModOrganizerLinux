@@ -299,6 +299,54 @@ fn root_without_create_layer_creates_in_real_directory() {
     assert_eq!(profile, ["plugins.txt"]);
 }
 
+/// Programs that save by deleting plugins.txt and writing it again (or moving a temporary
+/// file there) must end up writing the profile's file, not one in AppData/Local.
+#[test]
+fn recreated_file_mapping_reaches_the_profile() {
+    if !require_fuse() {
+        return;
+    }
+    let env = Env::new();
+    env.write("Local/Game/old.ini", "old");
+    env.write("profile/plugins.txt", "*Mod.esp");
+    let root = env.p("Local/Game");
+    let _g = MountGuard(root.clone());
+    let mut c = Client::start(&env);
+    let ev = c.request(json!({"op": "mount", "mappings": [{
+        "source": env.p("profile/plugins.txt"),
+        "destination": root.join("plugins.txt"),
+        "is_directory": false,
+        "create_target": false,
+    }]}));
+    assert_eq!(ev["event"], "ready", "{ev}");
+    let read = |p: PathBuf| fs::read_to_string(p).unwrap();
+    let mapped = root.join("plugins.txt");
+
+    fs::remove_file(&mapped).unwrap();
+    fs::write(root.join("Plugins.txt"), "*A.esp").unwrap();
+    assert_eq!(read(mapped.clone()), "*A.esp");
+    assert_eq!(read(env.p("profile/plugins.txt")), "*A.esp");
+
+    // delete, then move a temporary file into place; `mv` copies on EXDEV
+    fs::write(root.join("plugins.tmp"), "*B.esp").unwrap();
+    fs::remove_file(&mapped).unwrap();
+    let st = std::process::Command::new("mv")
+        .arg(root.join("plugins.tmp"))
+        .arg(&mapped)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert_eq!(read(mapped.clone()), "*B.esp");
+
+    assert_eq!(
+        c.request(json!({"op": "unmount"})),
+        json!({"event": "unmounted"})
+    );
+    assert_eq!(read(env.p("profile/plugins.txt")), "*B.esp");
+    assert!(!mapped.exists() && !root.join("Plugins.txt").exists());
+    assert!(!root.join("plugins.tmp").exists());
+}
+
 trait TapOp {
     fn tap_op(self, op: &str) -> Value;
 }
@@ -476,12 +524,86 @@ fn kill9_then_cleanup() {
     assert_eq!(fs::read_to_string(env.p("Data/base.txt")).unwrap(), "base");
 }
 
+/// Two real helpers: the mount of the first is gone and the second mounted on the same path.
+/// Neither the first one ending nor the cleanup of its state file may touch the second.
+#[test]
+fn a_second_helper_on_the_same_path_keeps_its_mount() {
+    if !require_fuse() {
+        return;
+    }
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: as root the mount source cannot name its owner");
+        return;
+    }
+    let env = Env::new();
+    let _g = MountGuard(env.p("Data"));
+    for crash in [false, true] {
+        let mut first = Client::start(&env);
+        assert_eq!(
+            first.request(env.mount_request(&["modA"]))["event"],
+            "ready"
+        );
+        mo2_vfs::session::unmount_path(&env.p("Data")).unwrap();
+        let mut second = Client::start(&env);
+        assert_eq!(
+            second.request(env.mount_request(&["modA", "modB"]))["event"],
+            "ready"
+        );
+        if crash {
+            first.child.kill().unwrap();
+            first.child.wait().unwrap();
+            let out = env.command().arg("--cleanup").output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        } else {
+            let ev = first.request(json!({"op": "unmount"}));
+            assert_eq!(ev, json!({"event": "unmounted"}));
+        }
+        assert!(
+            is_mounted(&env.p("Data")),
+            "the mount of the second helper was taken down (crash: {crash})"
+        );
+        assert_eq!(fs::read_to_string(env.p("Data/sub/c.txt")).unwrap(), "c");
+        assert_eq!(
+            second.request(json!({"op": "unmount"})),
+            json!({"event": "unmounted"})
+        );
+        assert!(!is_mounted(&env.p("Data")));
+    }
+}
+
 #[test]
 fn cleanup_with_nothing_to_do_exits_zero() {
     let env = Env::new();
     let out = env.command().arg("--cleanup").output().unwrap();
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
+}
+
+/// A line that is not UTF-8 is one bad request, not the end of stdin: the mount stays.
+#[test]
+fn non_utf8_line_is_a_bad_request() {
+    let env = Env::new();
+    let mut c = Client::start(&env);
+    let stdin = c.stdin.as_mut().unwrap();
+    stdin
+        .write_all(b"{\"op\": \"caf\xe9\"}\n")
+        .expect("write request");
+    stdin.flush().unwrap();
+    let ev = c.next_event();
+    assert_eq!(ev["code"], "bad_request", "{ev}");
+    assert_eq!(c.request(json!({"op": "status"}))["event"], "status");
+}
+
+#[test]
+fn mapping_onto_the_file_system_root_is_bad_mapping() {
+    let env = Env::new();
+    let mut c = Client::start(&env);
+    let ev = c.request(json!({"op": "mount", "mappings": [
+        {"source": env.p("modA/a.txt"), "destination": "/",
+         "is_directory": false, "create_target": false}
+    ]}));
+    assert_eq!(ev["code"], "bad_mapping", "{ev}");
+    assert_eq!(c.request(json!({"op": "status"}))["event"], "status");
 }
 
 #[test]
@@ -1107,4 +1229,62 @@ fn list_mounts() {
             .contains(&json!(env.p("Data")))
     );
     c.request(json!({"op": "unmount"}));
+}
+
+/// A stopped helper never reads the end of its stdin: `--kill-helper` ends exactly the one
+/// of the `hello` event.
+#[test]
+fn kill_helper_ends_a_stopped_helper() {
+    let env = Env::new();
+    let start = || {
+        let mut child = env
+            .command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        (child, serde_json::from_str::<Value>(&line).unwrap())
+    };
+    let kill = |hello: &Value, later: u64| {
+        env.command()
+            .arg("--kill-helper")
+            .arg(hello["pid"].to_string())
+            .arg((hello["start_time"].as_u64().unwrap() + later).to_string())
+            .status()
+            .unwrap()
+            .success()
+    };
+
+    let (mut stopped, hello) = start();
+    let (mut other, _) = start();
+    assert_eq!(hello["pid"], stopped.id());
+    let pid = rustix::process::Pid::from_raw(stopped.id() as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::STOP).unwrap();
+
+    // another process with that pid: gone, nothing is signalled
+    assert!(kill(&hello, 1));
+    assert!(stopped.try_wait().unwrap().is_none());
+
+    assert!(kill(&hello, 0));
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(stopped.wait().unwrap().signal(), Some(9));
+    assert!(kill(&hello, 0));
+
+    assert!(other.try_wait().unwrap().is_none());
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+}
+
+#[test]
+fn kill_helper_needs_a_pid_and_a_start_time() {
+    let env = Env::new();
+    for args in [&["--kill-helper"][..], &["--kill-helper", "x", "1"]] {
+        let out = env.command().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
 }

@@ -169,6 +169,13 @@ std::vector<Module> getLoadedModules();
 //
 Process getProcessTree(HANDLE h);
 
+#ifndef _WIN32
+// the first of the processes that is still running, if any; the others have exited, and
+// may not have been waited for by their parent yet
+//
+std::optional<DWORD> firstRunningProcess(const std::vector<DWORD>& pids);
+#endif
+
 QString getProcessName(DWORD pid);
 QString getProcessName(HANDLE process);
 

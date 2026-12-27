@@ -496,8 +496,13 @@ void NexusSettingsTab::updateCustomBrowser()
 
 void NexusSettingsTab::browseCustomBrowser()
 {
+#ifdef _WIN32
   const QString Filters =
       QObject::tr("Executables (*.exe)") + ";;" + QObject::tr("All Files (*.*)");
+#else
+  // programs have no extension
+  const QString Filters = QObject::tr("All Files (*)");
+#endif
 
   QString file = QFileDialog::getOpenFileName(
       parentWidget(), QObject::tr("Select the browser executable"),
@@ -506,6 +511,11 @@ void NexusSettingsTab::browseCustomBrowser()
   if (file.isNull() || file == "") {
     return;
   }
+
+#ifndef _WIN32
+  // the command is split at spaces, """ is a quote (QProcess::splitCommand())
+  file = '"' + file.replace('"', "\"\"\"") + '"';
+#endif
 
   ui->browserCommand->setText(file + " \"%1\"");
 }
