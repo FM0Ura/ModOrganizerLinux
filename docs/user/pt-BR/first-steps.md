@@ -9,7 +9,9 @@
    jogo usa: documentos, configurações, saves) na primeira vez. O Mod Organizer lê as
    pastas "My Games" e AppData do jogo nesse prefixo
    (`<biblioteca da Steam>/steamapps/compatdata/<app id>/pfx`); sem ele, usa as pastas XDG
-   e avisa no log.
+   e avisa no log. Se você rodar um jogo da Bethesda pela Steam pela primeira vez com o Mod
+   Organizer já aberto, ele passa a usar as pastas do prefixo na próxima vez que você
+   executar um programa por ele. Os arquivos das pastas XDG ficam onde estão.
 
 ## Criar uma instância
 
@@ -30,6 +32,11 @@ Outras lojas (GOG, Epic, EA, Origin) não são detectadas.
   `~/.local/share/applications`) quando nenhum outro os trata; **Settings, Nexus** força
   isso. Depois, o "Mod Manager Download" do site do Nexus abre o Mod Organizer e baixa,
   inclusive instaladores FOMOD.
+- Para baixar por links `modl://`, registre o Mod Organizer com o botão deles em **Settings,
+  General**. Só endereços `https://` são aceitos.
+- Para abrir os links em outro navegador, marque **Custom browser** em **Settings, Nexus** e
+  informe o comando, com `"%1"` no lugar do endereço. Exemplo:
+  `flatpak run org.mozilla.firefox "%1"`.
 - Se você mover o AppImage, abra-o uma vez para o registro ser reescrito.
 
 ## Rodar o jogo e as ferramentas

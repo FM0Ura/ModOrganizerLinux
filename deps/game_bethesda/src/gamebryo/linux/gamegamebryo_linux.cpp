@@ -4,10 +4,15 @@
 // XDG folders of MOBase::getOptionalKnownFolder(), except the documents and local
 // application data of the game, which are in its Proton prefix (protonUserFolder()),
 // and the PE header of executables is read directly. Also the Linux-only parts of the
-// profile INIs: file names found ignoring case and the repair of empty profile INIs.
+// profile INIs: file names found ignoring case and the repair of empty profile INIs,
+// and the move to a Proton prefix created while Mod Organizer is open.
 
 #include "gamegamebryo.h"
 
+#include <uibase/game_features/bsainvalidation.h>
+#include <uibase/game_features/igamefeatures.h>
+#include <uibase/game_features/localsavegames.h>
+#include <uibase/imoinfo.h>
 #include <uibase/iprofile.h>
 #include <uibase/linux/steam.h>
 #include <uibase/log.h>
@@ -102,6 +107,41 @@ QString GameGamebryo::protonUserFolder() const
   }
 
   return app->compatData + "/pfx/drive_c/users/steamuser";
+}
+
+bool GameGamebryo::moveToNewPrefix()
+{
+  if (m_MyGamesInPrefix || m_MyGamesName.isEmpty()) {
+    return false;
+  }
+
+  const QString path = determineMyGamesPath(m_MyGamesName);
+  if (!m_MyGamesInPrefix) {
+    return false;
+  }
+
+  MOBase::log::info("{}: the game has a Proton prefix now, using '{}' instead of '{}' "
+                    "(files there are not moved)",
+                    gameName(), path, m_MyGamesPath);
+  m_MyGamesPath = path;
+
+  // what the application does when it opens a profile: these write to the INIs of My
+  // Games when the profile has no INIs of its own
+  const auto profile = m_Organizer->profile();
+  if (!profile) {
+    return true;
+  }
+  repairProfileInis(profile.get());
+
+  const auto* features = m_Organizer->gameFeatures();
+  if (const auto saves = features->gameFeature<MOBase::LocalSavegames>()) {
+    saves->prepareProfile(profile.get());
+  }
+  if (const auto invalidation = features->gameFeature<MOBase::BSAInvalidation>()) {
+    invalidation->prepareProfile(profile.get());
+  }
+
+  return true;
 }
 
 QString GameGamebryo::resolveIgnoringCase(const QString& filePath)

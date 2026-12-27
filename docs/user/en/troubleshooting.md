@@ -63,8 +63,9 @@ To point them elsewhere, set `DOTNET_ROOT` in the executable's **Environment** f
 
 ## Other known limitations
 
-- If a program started through Mod Organizer is stuck, the interface of Mod Organizer can
-  freeze while the virtual folder is mounted (the "helper" case, still being investigated).
+- If the helper (`mo2-vfs`) stops answering while a program runs, **Run** now refuses to
+  start another program and says why, but other parts of the interface can still freeze
+  while the virtual folder is mounted.
   Close the program, or `fusermount3 -u <mount>` if it is left mounted.
 - Pandora (window with two title bars, mouse offset) and BodySlide (black preview) have
   glitches on a 4K screen with scaling 2.7 on KDE; not diagnosed.

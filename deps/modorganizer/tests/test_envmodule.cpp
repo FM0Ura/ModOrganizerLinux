@@ -1,12 +1,17 @@
 #include <gtest/gtest.h>
 
+#include <pthread.h>
+#include <signal.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <string>
 
 #include <QFileInfo>
 #include <QProcess>
@@ -121,6 +126,58 @@ TEST(EnvModule, ZombiesAreNotRunning)
   EXPECT_EQ(findPid(env::getRunningProcesses(), static_cast<DWORD>(pid)), nullptr);
   EXPECT_TRUE(env::getProcessTree(processHandle(pid)).children().empty());
 
+  ASSERT_EQ(::waitpid(pid, nullptr, 0), pid);
+}
+
+// the state in /proc/<pid>/stat is the one of the main thread: a process whose main
+// thread has ended while others run is shown as a zombie, but it is still running and
+// has to be waited for
+TEST(EnvModule, ProcessWithoutItsMainThreadIsRunning)
+{
+  const pid_t pid = ::fork();
+  ASSERT_NE(pid, -1);
+
+  if (pid == 0) {
+    pthread_t thread;
+    const auto wait = [](void*) -> void* {
+      for (;;) {
+        ::pause();
+      }
+    };
+
+    if (::pthread_create(&thread, nullptr, wait, nullptr) != 0) {
+      ::_exit(1);
+    }
+
+    // only ends this thread; not pthread_exit(), which unwinds through the test
+    ::syscall(SYS_exit, 0);
+  }
+
+  // until the main thread is a zombie
+  const auto state = [&] {
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    std::getline(in, line);
+    const auto close = line.rfind(')');
+    return close == std::string::npos ? '?' : line[close + 2];
+  };
+
+  for (int i = 0; i < 500 && state() != 'Z'; ++i) {
+    ::usleep(10 * 1000);
+  }
+
+  EXPECT_EQ(state(), 'Z');
+
+  // the process itself has not ended
+  siginfo_t info = {};
+  EXPECT_EQ(::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT),
+            0);
+  EXPECT_EQ(info.si_pid, 0);
+
+  EXPECT_NE(findPid(env::getRunningProcesses(), static_cast<DWORD>(pid)), nullptr);
+  EXPECT_EQ(env::getProcessTree(processHandle(pid)).children().size(), 1u);
+
+  ASSERT_EQ(::kill(pid, SIGKILL), 0);
   ASSERT_EQ(::waitpid(pid, nullptr, 0), pid);
 }
 

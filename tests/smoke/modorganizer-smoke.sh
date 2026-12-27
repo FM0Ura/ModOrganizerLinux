@@ -30,7 +30,7 @@
 #    Skyrim SE plugin; MO2_SMOKE_MAIN_WINDOW=0 skips it (build.sh does that when the
 #    plugin is not installed). While it runs, a second `ModOrganizer nxm://...` must exit
 #    with 0 and the running one must log `download requested: nxm://...` (the nxm://
-#    handler, spec of Phase 4a).
+#    handler, spec of Phase 4a); the same for a modl:// link.
 #    Every plugin of bin/plugins/*.so must be logged as loaded by the application
 #    ("loaded plugin '...' from '<file>.so'") and none may log a load/initialisation failure.
 #    With the Python proxy installed (Phase 4d.1), Python must have started (no "failed to
@@ -209,6 +209,22 @@ main_window() {
         done
         ((got)) || fail "the running application did not receive the nxm:// link"
         echo "nxm:// link forwarded"
+        # the same for a modl:// link; nothing listens on the port, so nothing is downloaded
+        echo "--- ModOrganizer modl://... (forwarded to the running application)"
+        link='modl://other/?url=https%3A%2F%2F127.0.0.1%3A1%2Ff.7z&name=n'
+        rc2=0
+        env "${app_env[@]}" timeout -k 5 20 "$APP" "$link" > "$second" 2>&1 < /dev/null ||
+            rc2=$?
+        cat "$second"
+        ((rc2 == 0)) || fail "the modl:// invocation exited with $rc2"
+        got=0
+        for ((i = 0; i < 20; i++)); do
+            grep -qF "direct download requested for game 'other': https://127.0.0.1:1/f.7z" \
+                "$instance"/logs/mo_interface.log "$out" 2>/dev/null && { got=1; break; }
+            sleep 0.5
+        done
+        ((got)) || fail "the running application did not receive the modl:// link"
+        echo "modl:// link forwarded"
         kill -TERM "$pid" 2>/dev/null || true
         for ((i = 0; i < 20; i++)); do
             kill -0 "$pid" 2>/dev/null || break

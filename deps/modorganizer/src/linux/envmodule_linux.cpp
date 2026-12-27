@@ -63,7 +63,7 @@ namespace
     QString comm;
 
     // the process has exited but was not waited for by its parent yet (state Z, or X
-    // while it is being removed)
+    // while it is being removed); not set for a process that only lost its main thread
     bool exited = false;
   };
 
@@ -96,9 +96,20 @@ namespace
     }
 
     ProcStat s;
-    s.ppid   = static_cast<DWORD>(ppid);
-    s.comm   = QString::fromStdString(line.substr(open + 1, close - open - 1));
-    s.exited = (state == "Z" || state == "X");
+    s.ppid = static_cast<DWORD>(ppid);
+    s.comm = QString::fromStdString(line.substr(open + 1, close - open - 1));
+
+    // the state is the one of the main thread, which is also Z when it has ended while
+    // other threads still run; num_threads (field 20, 15 fields after ppid) counts the
+    // threads left and is at most 1 once the whole process has exited
+    long long threads = 0;
+    std::string skipped;
+    for (int i = 0; i < 15; ++i) {
+      rest >> skipped;
+    }
+    rest >> threads;
+
+    s.exited = (state == "X" || (state == "Z" && threads <= 1));
 
     return s;
   }

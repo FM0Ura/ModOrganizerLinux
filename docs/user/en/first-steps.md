@@ -9,7 +9,9 @@
    game uses: documents, settings, saves) the first time. Mod Organizer reads the game's
    "My Games" and AppData folders from that prefix
    (`<Steam library>/steamapps/compatdata/<app id>/pfx`); without one it falls back to XDG
-   folders and warns in the log.
+   folders and warns in the log. If you run a Bethesda game from Steam for the first time
+   while Mod Organizer is open, it switches to the folders of the prefix the next time you
+   run a program from it. Files in the XDG folders stay where they are.
 
 ## Create an instance
 
@@ -30,6 +32,11 @@ Other stores (GOG, Epic, EA, Origin) are not detected.
   `~/.local/share/applications`) when no other program handles them; **Settings, Nexus**
   can force it. After that, "Mod Manager Download" on the Nexus site opens Mod Organizer
   and downloads, including FOMOD installers.
+- To download through `modl://` links, register Mod Organizer with their button in
+  **Settings, General**. Only `https://` addresses are accepted.
+- To open links in another browser, tick **Custom browser** in **Settings, Nexus** and give
+  the command, with `"%1"` in place of the address. Example:
+  `flatpak run org.mozilla.firefox "%1"`.
 - If you move the AppImage, start it once so the handler is rewritten.
 
 ## Run the game and tools

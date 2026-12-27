@@ -2,10 +2,12 @@ mod common;
 
 use common::Fixture;
 use mo2_vfs::fs::VfsOptions;
+use rustix::fs::inotify;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 #[test]
 fn reads_winner_content() {
@@ -201,6 +203,45 @@ fn passthrough_falls_back_to_pread() {
         "againtten",
         "the write reached the real file"
     );
+}
+
+#[test]
+fn passthrough_does_not_open_a_read_file_for_writing() {
+    if !common::require_fuse() {
+        return;
+    }
+    let f = Fixture::skyrim().with_options(VfsOptions {
+        try_passthrough: true,
+        ..VfsOptions::default()
+    });
+    let m = f.mount();
+    // Registering the backing file must not open it for writing behind the reader's back
+    // (it wakes up file watchers and keeps a program from being run).
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    let real = m.real("B").join("textures/rock.dds");
+    inotify::add_watch(
+        &watch,
+        &real,
+        inotify::WatchFlags::CLOSE_WRITE | inotify::WatchFlags::CLOSE_NOWRITE,
+    )
+    .unwrap();
+    fs::read(m.path().join("textures/rock.dds")).unwrap();
+    let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
+    let mut events = inotify::Reader::new(&watch, &mut buf);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    // The daemon closes its file when the release arrives, some time after the close.
+    while !seen.contains(&inotify::ReadFlags::CLOSE_NOWRITE) && Instant::now() < deadline {
+        match events.next() {
+            Ok(event) => seen.push(event.events()),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    assert!(
+        seen.contains(&inotify::ReadFlags::CLOSE_NOWRITE),
+        "{seen:?}"
+    );
+    assert!(!seen.contains(&inotify::ReadFlags::CLOSE_WRITE), "{seen:?}");
 }
 
 #[test]
