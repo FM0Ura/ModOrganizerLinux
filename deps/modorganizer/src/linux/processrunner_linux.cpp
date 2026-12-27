@@ -35,6 +35,7 @@
 //   child of this process, comes from the helper's "exited" event
 //   (exitcodes::take()).
 
+#include "../envmodule.h"
 #include "../iuserinterface.h"
 #include "../modinfo.h"
 #include "../organizercore.h"
@@ -53,6 +54,7 @@
 #include <QEventLoop>
 #include <QMessageBox>
 #include <QThread>
+#include <QTimer>
 
 #include <uibase/exceptions.h>
 #include <uibase/log.h>
@@ -373,17 +375,40 @@ ProcessRunner::waitForAllUSVFSProcessesWithLock(UILocker::Reasons reason)
   for (;;) {
     withLock([&](auto& ls) {
       // the programs started through mo2-vfs and the Wine servers that keep its mount
-      std::vector<HANDLE> processes;
-      for (const auto pid : m_core.vfs().runningPrograms()) {
-        processes.push_back(reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(pid)));
+      std::optional<DWORD> running;
+      for (;;) {
+        std::vector<DWORD> pids;
+        for (const auto pid : m_core.vfs().runningPrograms()) {
+          pids.push_back(static_cast<DWORD>(pid));
+        }
+
+        if (pids.empty()) {
+          r = Completed;
+          return;
+        }
+
+        // only one is waited for at a time: one that ended is listed until mo2-vfs
+        // notices, and waiting for it returns at once
+        running = env::firstRunningProcess(pids);
+        if (running) {
+          break;
+        }
+
+        QEventLoop pause;
+        QTimer::singleShot(100, &pause, &QEventLoop::quit);
+        pause.exec();
+
+        if (ls.result() == UILocker::ForceUnlocked) {
+          r = ForceUnlocked;
+          return;
+        } else if (ls.result() == UILocker::Cancelled) {
+          r = Cancelled;
+          return;
+        }
       }
 
-      if (processes.empty()) {
-        r = Completed;
-        return;
-      }
-
-      r = waitForProcesses(processes, &ls);
+      r = waitForProcesses(
+          {reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(*running))}, &ls);
 
       if (r != Completed) {
         // error, cancelled, or unlocked

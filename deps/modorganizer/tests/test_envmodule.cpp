@@ -181,6 +181,29 @@ TEST(EnvModule, ProcessWithoutItsMainThreadIsRunning)
   ASSERT_EQ(::waitpid(pid, nullptr, 0), pid);
 }
 
+// what ProcessRunner waits for among the programs that mo2-vfs lists
+TEST(EnvModule, FirstRunningProcessSkipsTheOnesThatEnded)
+{
+  const pid_t zombie = ::fork();
+  ASSERT_NE(zombie, -1);
+  if (zombie == 0) {
+    ::_exit(0);
+  }
+  siginfo_t info = {};
+  ASSERT_EQ(::waitid(P_PID, static_cast<id_t>(zombie), &info, WEXITED | WNOWAIT), 0);
+
+  const auto ended = static_cast<DWORD>(zombie);
+  const auto self  = static_cast<DWORD>(::getpid());
+  // above the highest pid of Linux (2^22)
+  const DWORD missing = 1 << 23;
+
+  EXPECT_EQ(env::firstRunningProcess({}), std::nullopt);
+  EXPECT_EQ(env::firstRunningProcess({ended, missing}), std::nullopt);
+  EXPECT_EQ(env::firstRunningProcess({ended, missing, self}), self);
+
+  ASSERT_EQ(::waitpid(zombie, nullptr, 0), zombie);
+}
+
 TEST(EnvModule, LoadedModules)
 {
   const auto modules = env::getLoadedModules();

@@ -320,6 +320,17 @@ Process getProcessTree(HANDLE h)
   return root;
 }
 
+std::optional<DWORD> firstRunningProcess(const std::vector<DWORD>& pids)
+{
+  for (const auto pid : pids) {
+    if (!getProcessTree(handleFromPid(pid)).children().empty()) {
+      return pid;
+    }
+  }
+
+  return {};
+}
+
 QString getProcessName(DWORD pid)
 {
   const auto p = readProcess(pid);
