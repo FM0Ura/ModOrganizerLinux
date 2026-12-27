@@ -356,6 +356,65 @@ TEST(ShellRename, RenamesAndReportsErrno)
   EXPECT_EQ(r.message(), QString::fromStdWString(formatSystemMessage(ENOENT)));
 }
 
+// * and ? are valid in the names of files on Linux: a name that exists is that file
+// only
+TEST(ShellDelete, ExistingNameWithWildcardIsNotExpanded)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  ScopedEnv data("XDG_DATA_HOME", tmp.filePath("data"));
+
+  for (const bool recycle : {false, true}) {
+    writeFile(tmp.filePath("mods/Mod */a.txt"), "x");
+    writeFile(tmp.filePath("mods/Mod A/a.txt"), "x");
+    writeFile(tmp.filePath("mods/what?.txt"), "x");
+    writeFile(tmp.filePath("mods/whats.txt"), "x");
+
+    ASSERT_TRUE(shellDelete(
+        {tmp.filePath("mods/Mod *"), tmp.filePath("mods/what?.txt")}, recycle));
+
+    EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/Mod *")));
+    EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/what?.txt")));
+    EXPECT_TRUE(QFileInfo::exists(tmp.filePath("mods/Mod A/a.txt")));
+    EXPECT_TRUE(QFileInfo::exists(tmp.filePath("mods/whats.txt")));
+  }
+
+  // without a file of that name it is still a wildcard
+  ASSERT_TRUE(shellDelete({tmp.filePath("mods/what?.txt")}, false));
+  EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/whats.txt")));
+}
+
+TEST(ShellMove, ExistingNameWithWildcardIsNotExpanded)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  writeFile(tmp.filePath("save *.ess"), "star");
+  writeFile(tmp.filePath("save 1.ess"), "one");
+
+  // a pair of names: the destination is a file, not a directory
+  ASSERT_TRUE(shellMove(tmp.filePath("save *.ess"), tmp.filePath("moved.ess")));
+  EXPECT_EQ(readFile(tmp.filePath("moved.ess")), "star");
+  EXPECT_EQ(readFile(tmp.filePath("save 1.ess")), "one");
+}
+
+TEST(ShellMove, ContentsOfDirectory)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  writeFile(tmp.filePath("overwrite/a.txt"), "a");
+  writeFile(tmp.filePath("overwrite/.hidden"), "h");
+  writeFile(tmp.filePath("overwrite/SKSE/b.txt"), "b");
+  writeFile(tmp.filePath("mod/SKSE/c.txt"), "c");
+
+  ASSERT_TRUE(shellMove(tmp.filePath("overwrite/*"), tmp.filePath("mod"), false));
+  EXPECT_EQ(readFile(tmp.filePath("mod/a.txt")), "a");
+  EXPECT_EQ(readFile(tmp.filePath("mod/.hidden")), "h");
+  EXPECT_EQ(readFile(tmp.filePath("mod/SKSE/b.txt")), "b");
+  EXPECT_EQ(readFile(tmp.filePath("mod/SKSE/c.txt")), "c");
+  EXPECT_TRUE(QDir(tmp.filePath("overwrite"))
+                  .isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+}
+
 // --- INI files (WritePrivateProfileString) ---------------------------------------
 
 TEST(Registry, WritesIni)

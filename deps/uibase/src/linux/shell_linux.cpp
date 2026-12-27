@@ -6,7 +6,8 @@
 //   in the Windows documentation is errno),
 // - there are no confirmation dialogs: existing files are overwritten, as if the user
 //   had answered "Yes to all" (dialog parameters are ignored),
-// - wildcards (* and ?) are supported in the last component of source paths,
+// - wildcards (* and ?) are supported in the last component of source paths, unless a
+//   file has exactly that name (they are valid characters in names here),
 // - a destination that is an existing directory receives the sources (like cp/mv), a
 //   single destination for several sources or a wildcard is created as a directory,
 // - moves are rename(2), with a recursive copy and delete across file systems,
@@ -87,7 +88,9 @@ namespace
     *hadWildcard = false;
 
     for (const QString& source : sources) {
-      if (!hasWildcard(source)) {
+      // never expanded when it is the name of a file: deleting the mod "Mod *" must not
+      // delete "Mod A"
+      if (!hasWildcard(source) || pathExists(toPath(source))) {
         expanded.append(QFileInfo(source).absoluteFilePath());
         continue;
       }
