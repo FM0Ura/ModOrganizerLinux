@@ -358,7 +358,8 @@ Fase 1: Artefato `mo2-linux-install` da [execução Linux #28](https://github.co
 ## Limitações conhecidas da Fase 4c.2
 
 - Um `DISPLAY` definido mas inalcançável (ex.: `:0` sem servidor X) ainda aborta na Qt ("could not connect to display"); só a falta das variáveis é detectada.
-- Um helper que para de responder com programas rodando só é morto quando o mount dele some; se ele nunca desmontar, o mount fica até o usuário fechar os programas e usar `fusermount3 -uz` (o "Unlock" não o libera), e o refresh fica adiado até lá.
+- Um helper que para de responder com programas rodando só é morto quando o mount dele some; se ele nunca desmontar, o mount fica até o usuário fechar os programas e usar `fusermount3 -uz` (o "Unlock" não o libera), e o refresh fica adiado até lá. Num distrobox, encerrar o helper encerra também o processo do host, não só o cliente do contêiner (2026-12-26, branch `fix-unlock-wait`).
+- Com um programa ainda usando o VFS, desbloquear ou fechar o MO2 não espera mais pelo desmonte (2026-12-26, branch `fix-unlock-wait`).
 - No modo host (MO2 no box, o uso normal no Bazzite), matar o helper travado mata só o cliente `distrobox-host-exec`: o `mo2-vfs` do host só recebe EOF (spec da Fase 3, §1.2) e, se estiver parado (`SIGSTOP`) ou travado, continua vivo no host depois que o mount some, até ser encerrado à mão (`pkill -x mo2-vfs` no host).
 - "Executar" sem VFS com um helper travado ainda descarta o helper travado sem matá-lo (o destrutor espera até 5 s e o deixa rodando), como antes.
 - Valem as limitações das Fases 1 a 4c.1.
@@ -526,7 +527,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 **Fase 3 (sobras — ficaram para depois)**
 - Cache de diretórios do Wine após `update` a quente (não testado; a interface fica travada durante a execução).
 - `waitInactive` espera até 5 s após o Unlock; o destrutor do conector pode bloquear a GUI até 5 s com grupo vivo.
-- Aviso de VFS perdido só aparece no `afterRun` (execuções que o pulam avisam no próximo Run).
+- ~~Aviso de VFS perdido só aparece no `afterRun` (execuções que o pulam avisam no próximo Run).~~ Corrigido em 2026-12-26 (branch `fix-unlock-wait`): também avisa depois de um "Unlock" e nas execuções sem refresh.
 - ~~Estado "não foi possível desmontar" nunca reconfere o mountinfo (refresh fica adiado até o próximo Run)~~ (resolvido na Fase 4c.2, Task 2: a cada 5 s); `reportError()` do `uibase` Linux abre modal mesmo offscreen (`run` pela linha de comando não termina após erro); no Windows, `run` sem UI perde o motivo no diálogo (mudança do `beforeRun` sem `#ifndef _WIN32`).
 - Passthrough (desligado por padrão): `O_RDWR` reaberto sem necessidade, janela create-vs-open, `ETXTBSY` espúrio após release tardio, contagem de `io_modes` vaza em open interrompido.
 - Whiteouts: o caminho antigo de um rename continua mascarado até desmontar (esconde mod instalado depois); whiteouts por origem superdisfarçam quando uma fonte tem dois destinos; nunca são coletados.
