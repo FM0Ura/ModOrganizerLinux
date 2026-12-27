@@ -357,7 +357,7 @@ Fase 1: Artefato `mo2-linux-install` da [execução Linux #28](https://github.co
 
 ## Limitações conhecidas da Fase 4c.2
 
-- Um `DISPLAY` definido mas inalcançável (ex.: `:0` sem servidor X) ainda aborta na Qt ("could not connect to display"); só a falta das variáveis é detectada.
+- ~~Um `DISPLAY` definido mas inalcançável (ex.: `:0` sem servidor X) ainda aborta na Qt ("could not connect to display"); só a falta das variáveis é detectada.~~ Corrigido em 2026-12-26 (branch `fix-startup-messages`): mensagem que diz quais servidores foram tentados.
 - Um helper que para de responder com programas rodando só é morto quando o mount dele some; se ele nunca desmontar, o mount fica até o usuário fechar os programas e usar `fusermount3 -uz` (o "Unlock" não o libera), e o refresh fica adiado até lá. Num distrobox, encerrar o helper encerra também o processo do host, não só o cliente do contêiner (2026-12-26, branch `fix-unlock-wait`).
 - Com um programa ainda usando o VFS, desbloquear ou fechar o MO2 não espera mais pelo desmonte (2026-12-26, branch `fix-unlock-wait`).
 - No modo host (MO2 no box, o uso normal no Bazzite), matar o helper travado mata só o cliente `distrobox-host-exec`: o `mo2-vfs` do host só recebe EOF (spec da Fase 3, §1.2) e, se estiver parado (`SIGSTOP`) ou travado, continua vivo no host depois que o mount some, até ser encerrado à mão (`pkill -x mo2-vfs` no host).
@@ -546,7 +546,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 - Desenho `read64`/`readWinLong` + `static_assert` para substituir o guard de CI dos saves (o guard não vê `read(v)` deduzido nem grafias raras).
 - ~~`MO2_VFS_TIMEOUT_MS` também pode alongar o timeout: limitar a 30 s~~ (resolvido na Fase 4c.2, Task 1); `mo2-vfs`: stdin não-UTF-8 tratado como EOF, ~~`println!` do modo de limpeza entra em pânico com EPIPE~~ (resolvido na Fase 3), validar destino "/" em mapeamento de arquivo (hoje `expect()`), mapeamento de arquivo ignora sufixos de skip.
 - ~~`plugin_python`: `cmake_common` exige Python 3.13 exato; ramo `pylupdate6.exe`.~~ Resolvido na Fase 4d.1 (Task 1: no Linux a versão vem do Python do sistema e `pyuic6`/`pylupdate6` vêm do `PATH`).
-- ~~Credenciais via keyring~~ (Fase 4a); mensagem amigável quando o MO2 foi aberto como root antes (`/tmp/qipc_*`).
+- ~~Credenciais via keyring~~ (Fase 4a); ~~mensagem amigável quando o MO2 foi aberto como root antes (`/tmp/qipc_*`)~~ (feito em 2026-12-26, branch `fix-startup-messages`: a mensagem lista os arquivos e os donos; o MO2 não os apaga).
 - Lixeira por ponto de montagem (`.Trash-$uid`).
 - ~~Escrita de INI atômica~~ (feito em 2026-12-26, branch `fix-ini-atomic-write`: temporário + `rename`, com gravação direta quando o arquivo não pode ser trocado: hard links, outro dono, pasta sem escrita; teste `Registry.FailedWriteKeepsTheFile`); respeitar a codificação do arquivo na escrita; leitor de INI tratando seções repetidas como o Windows (o `#` não é comentário, como no Windows).
 - Texto do aviso da Fase 3 em inglês no código-fonte (traduções).
