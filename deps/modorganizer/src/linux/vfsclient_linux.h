@@ -33,7 +33,7 @@ public:
   // closes the standard input, which makes the process end by itself (when it watches
   // process groups, only once they have ended) and waits for it for up to 5 seconds;
   // it is not killed, because it may be holding the mount of a running game: the
-  // process is left running after the timeout
+  // process is left running after the timeout, or at once after leaveRunning()
   ~VfsClient();
 
   VfsClient(const VfsClient&)            = delete;
@@ -79,6 +79,10 @@ public:
   // kills the process (SIGKILL) and waits for it for up to 5 seconds; the exited
   // handler is called
   void kill();
+
+  // the destructor will not wait for the process: it is known not to end yet (a program
+  // uses its mount)
+  void leaveRunning();
 
 private:
   struct State;

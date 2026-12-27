@@ -464,6 +464,103 @@ TEST_F(VfsConnectorTest, SpawnedProgramKeepsTheMountAndIsListed)
   EXPECT_TRUE(vfs->runningPrograms().empty());
 }
 
+// after an unlock the program still runs: waiting for the unmount would be useless;
+// once it ended, the unmount follows and is worth waiting for
+TEST_F(VfsConnectorTest, KeptByProgramsUntilTheyEnd)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  const auto vfs = createVfsConnector();
+  EXPECT_FALSE(vfs->keptByPrograms());
+
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+
+  // not one that runs without the file system
+  const auto unhooked = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(unhooked, 0);
+  EXPECT_FALSE(vfs->keptByPrograms());
+
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+  EXPECT_FALSE(vfs->keptByPrograms());
+
+  const auto first  = static_cast<pid_t>(vfs->spawn(r));
+  const auto second = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(first, 0);
+  ASSERT_GT(second, 0);
+  EXPECT_TRUE(vfs->keptByPrograms());
+
+  ::kill(unhooked, SIGKILL);
+  ::kill(first, SIGKILL);
+  EXPECT_TRUE(exitcodes::take(first, std::chrono::seconds(3)).has_value());
+  EXPECT_TRUE(vfs->keptByPrograms());  // the second one
+
+  ::kill(second, SIGKILL);
+  EXPECT_TRUE(exitcodes::take(second, std::chrono::seconds(3)).has_value());
+  EXPECT_FALSE(vfs->keptByPrograms());
+  EXPECT_TRUE(vfs->waitInactive(std::chrono::seconds(5)));
+  EXPECT_FALSE(mounted(l.data));
+}
+
+// closing Mod Organizer while a program uses the file system: it doesn't wait for the
+// helper, which goes on and unmounts by itself once the program ended
+TEST_F(VfsConnectorTest, ClosingDoesNotWaitForARunningProgram)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  auto vfs = createVfsConnector();
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+  const auto program = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(program, 0);
+  const auto helper = helperPid();
+  ASSERT_GT(helper, 0);
+
+  QElapsedTimer elapsed;
+  elapsed.start();
+  vfs.reset();
+  EXPECT_LT(elapsed.elapsed(), 1000);
+
+  // longer than the helper takes to notice the end of its standard input
+  processEvents(1200);
+  EXPECT_EQ(::kill(program, 0), 0);
+  EXPECT_TRUE(mounted(l.data));
+  EXPECT_TRUE(fs::exists(l.data / "a.esp"));
+
+  ::kill(program, SIGKILL);
+  for (int i = 0; i < 50 && helperPid() == helper; ++i) {
+    processEvents(100);
+  }
+  EXPECT_NE(helperPid(), helper);
+  EXPECT_FALSE(mounted(l.data));
+}
+
+// closing it with the file system mounted for no program: unmounted before it returns
+TEST_F(VfsConnectorTest, ClosingUnmountsWithoutPrograms)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  auto vfs = createVfsConnector();
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+  ASSERT_TRUE(mounted(l.data));
+
+  vfs.reset();
+  EXPECT_FALSE(mounted(l.data));
+}
+
 TEST_F(VfsConnectorTest, ActivateAfterUpdateMappingUpdatesOnce)
 {
   if (!requireVfs())

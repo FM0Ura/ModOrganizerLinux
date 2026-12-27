@@ -89,6 +89,10 @@ public:
     return true;
   }
 
+  // true while the file system is mounted for a program started by spawn() that still
+  // runs: it is not about to be unmounted, so waitInactive() would only time out
+  virtual bool keptByPrograms() const { return false; }
+
   // called in the thread of the connector's object when the file system was unmounted
   // (queued: skipped if it was activated again meanwhile); it must not call the
   // connector while a request of the connector is running (activate(),

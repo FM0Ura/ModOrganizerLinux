@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <functional>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -208,7 +209,9 @@ public:
     });
   }
 
-  // a recheck that is running is killed, without its callbacks
+  // a recheck that is running is killed, without its callbacks; the helper ends (and
+  // unmounts) by itself: at once, or, without waiting for it here, when the last
+  // program that uses the mount ends
   ~LinuxVfsConnector() override
   {
     m_recheck.stop();
@@ -220,6 +223,8 @@ public:
       delete m_recheckProcess;
       m_recheckProcess = nullptr;
     }
+
+    resetClient();
   }
 
   void updateMapping(const MappingType& mapping) override
@@ -376,6 +381,13 @@ public:
     return m_active || m_activating || !m_leftMounted.isEmpty();
   }
 
+  // the ends of the programs of a helper that was lost are not known: they count as
+  // running until its mount is gone, which such a helper doesn't unmount either
+  bool keptByPrograms() const override
+  {
+    return (m_active || !m_leftMounted.isEmpty()) && !m_programs.empty();
+  }
+
   QString takeLostReason() override { return std::exchange(m_lostReason, {}); }
 
   bool waitInactive(std::chrono::milliseconds timeout) override
@@ -418,7 +430,7 @@ public:
 
     if (m_client && !m_client->running()) {
       helperLost("mo2-vfs is not running");
-      m_client.reset();
+      resetClient();
 
       if (hooked) {
         // a new helper would start it without the virtual file system: it would see,
@@ -467,6 +479,7 @@ public:
     if (m_active) {
       // its process group keeps the mount: releaseIfIdle() must not unmount
       ++m_watched;
+      m_programs.insert(pid);
     }
 
     return pid;
@@ -574,6 +587,7 @@ private:
     m_mappingSent         = false;
     m_watched             = 0;
     m_pendingDeactivation = false;
+    m_programs.clear();
     m_leftMounted.clear();
     m_recheck.stop();
 
@@ -887,6 +901,15 @@ private:
     deadline->start(10000);
   }
 
+  // discards the client, which waits for the helper to end, unless a program keeps it
+  void resetClient()
+  {
+    if (m_client && keptByPrograms()) {
+      m_client->leaveRunning();
+    }
+    m_client.reset();
+  }
+
   void start()
   {
     const auto binary = vfsBinary();
@@ -911,9 +934,10 @@ private:
     const auto cmd = vfsbridge::helperCommand(binary, args);
     auto client    = std::make_unique<VfsClient>(cmd.program, cmd.arguments);
 
-    client->setProgramExitedHandler([](qint64 pid, int code) {
+    client->setProgramExitedHandler([this](qint64 pid, int code) {
       log::debug("program {} ended with {}", pid, code);
       exitcodes::record(pid, code);
+      m_programs.erase(pid);
     });
 
     client->setUnmountedHandler([this] {
@@ -971,6 +995,7 @@ private:
     m_active  = false;
     m_watched = 0;
     m_leftMounted.clear();
+    m_programs.clear();
 
     m_pendingDeactivation = true;
     queueDeactivatedCallback();
@@ -1026,6 +1051,9 @@ private:
   bool m_mountedForSpawn = false;
   int m_watched          = 0;
   unsigned m_generation  = 0;
+
+  // the programs started by spawn() for the current mount that have not ended
+  std::set<qint64> m_programs;
 
   // a deactivation callback is due (delivered once, by the first queued one that runs)
   bool m_pendingDeactivation = false;

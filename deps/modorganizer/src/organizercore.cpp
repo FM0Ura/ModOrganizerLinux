@@ -2235,7 +2235,13 @@ bool OrganizerCore::beforeRun(
 void OrganizerCore::afterRun(const QFileInfo& binary, DWORD exitCode)
 {
 #ifndef _WIN32
-  if (!m_VFS->waitInactive(std::chrono::seconds(5)))
+  // the refresh below is deferred while mounted; the unmount follows the end of the
+  // program and is waited for, but not when a program still runs (after an unlock, or
+  // one started earlier): nothing would unmount meanwhile
+  if (m_VFS->keptByPrograms())
+    log::debug("a program still uses the virtual file system, refreshing when it is "
+               "unmounted");
+  else if (!m_VFS->waitInactive(std::chrono::seconds(5)))
     log::warn("the virtual file system is still mounted, refreshing when it is not");
 
   if (const auto reason = m_VFS->takeLostReason(); !reason.isEmpty()) {
