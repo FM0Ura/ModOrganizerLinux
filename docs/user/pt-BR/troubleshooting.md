@@ -66,9 +66,10 @@ campo **Environment** do executável (grupo Proton).
 
 ## Outras limitações conhecidas
 
-- Se um programa iniciado pelo Mod Organizer travar, a interface do MO2 pode congelar
-  enquanto a pasta virtual está montada (o caso do "helper", ainda em investigação). Feche o
-  programa, ou use `fusermount3 -u <ponto de montagem>` se ele ficar montado.
+- Se o helper (`mo2-vfs`) parar de responder com um programa aberto, o **Run** agora se
+  recusa a iniciar outro programa e diz o motivo, mas outras partes da interface ainda podem
+  congelar enquanto a pasta virtual está montada. Feche o programa, ou use
+  `fusermount3 -u <ponto de montagem>` se ele ficar montado.
 - Pandora (janela com duas barras de título, mouse deslocado) e BodySlide (prévia preta)
   têm falhas numa tela 4K com escala 2,7 no KDE; não diagnosticadas.
 - Os mods do NieR:Automata sempre passam pelo instalador manual.
