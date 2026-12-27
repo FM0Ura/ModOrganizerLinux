@@ -188,7 +188,13 @@ OrganizerCore::OrganizerCore(Settings& settings)
       m_DownloadManager(&NexusInterface::instance(), this), m_DirectoryUpdate(false),
       m_ArchivesInit(false),
       m_PluginListsWriter(std::bind(&OrganizerCore::savePluginList, this)),
-      m_VFS(createVfsConnector())
+      m_VFS(createVfsConnector()), m_VfsLossReport(
+                                       [this] {
+                                         return m_VFS->takeLostReason();
+                                       },
+                                       [this](const QString& reason) {
+                                         showVfsLoss(reason);
+                                       })
 {
   env::setHandleCloserThreadCount(settings.refreshThreadCount());
   m_DownloadManager.setOutputDirectory(m_Settings.paths().downloads(), false);
@@ -247,6 +253,14 @@ OrganizerCore::OrganizerCore(Settings& settings)
                    "directory refresh");
         refreshDirectoryStructure();
       }
+    });
+  });
+
+  // the virtual file system was lost while no run is waited for (after an unlock); in
+  // the next iteration of the event loop for the same reason as above
+  m_VFS->setLostCallback([this] {
+    QTimer::singleShot(0, this, [this] {
+      m_VfsLossReport.lost();
     });
   });
 
@@ -371,6 +385,22 @@ void OrganizerCore::showStaleMounts()
          "Programs started by Mod Organizer may be using them. Close those programs "
          "and unmount each directory with:\n\n%2")
           .arg(m_VFS->staleMounts().join("\n"), commands.join("\n")));
+}
+
+void OrganizerCore::showVfsLoss(const QString& reason)
+{
+  log::error("the virtual file system stopped while the program was running: {}",
+             reason);
+
+  // without a user interface (command line runs), only logged
+  if (m_UserInterface) {
+    QMessageBox::warning(
+        m_UserInterface->mainWindow(), tr("Virtual file system"),
+        tr("The virtual file system stopped while the program was running: %1\n\n"
+           "Files the program wrote after that point may be missing from the "
+           "overwrite directory or the mods.")
+            .arg(reason));
+  }
 }
 
 void OrganizerCore::checkForUpdates()
@@ -2191,6 +2221,35 @@ bool OrganizerCore::beforeRun(
     m_CurrentProfile->writeModlistNow(true);
   }
 
+  const auto vfsFailed = [this](const std::exception& e) {
+    // a loss that made this run fail, or was found by it, is told here and not again
+    // when the run ends
+    QString text      = e.what();
+    const auto reason = m_VFS->takeLostReason();
+    if (reason.contains(text)) {
+      text = reason;
+    } else if (!reason.isEmpty()) {
+      text += "\n\n" + reason;
+    }
+
+    log::error("{}", text);
+
+    // no dialog without a user interface (command line runs): it would wait for an
+    // answer nobody can give
+    if (m_UserInterface) {
+      QMessageBox::warning(m_UserInterface->mainWindow(), tr("Error"), text);
+    }
+  };
+
+  // the plugins and the mappings may look at paths inside the virtual file system,
+  // which would block for ever if it is mounted and its helper doesn't answer
+  try {
+    m_VFS->checkResponsive();
+  } catch (const std::exception& e) {
+    vfsFailed(e);
+    return false;
+  }
+
   if (!m_AboutToRun(binary.absoluteFilePath(), cwd, arguments)) {
     log::debug("start of \"{}\" cancelled by plugin", binary.absoluteFilePath());
     return false;
@@ -2206,13 +2265,7 @@ bool OrganizerCore::beforeRun(
     return false;
 #endif
   } catch (const std::exception& e) {
-    log::error("{}", e.what());
-
-    // no dialog without a user interface (command line runs): it would wait for an
-    // answer nobody can give
-    if (m_UserInterface) {
-      QMessageBox::warning(m_UserInterface->mainWindow(), tr("Error"), e.what());
-    }
+    vfsFailed(e);
     return false;
   }
 
@@ -2222,22 +2275,16 @@ bool OrganizerCore::beforeRun(
 void OrganizerCore::afterRun(const QFileInfo& binary, DWORD exitCode)
 {
 #ifndef _WIN32
-  if (!m_VFS->waitInactive(std::chrono::seconds(5)))
+  // the refresh below is deferred while mounted; the unmount follows the end of the
+  // program and is waited for, but not when a program still runs (after an unlock, or
+  // one started earlier): nothing would unmount meanwhile
+  if (m_VFS->keptByPrograms())
+    log::debug("a program still uses the virtual file system, refreshing when it is "
+               "unmounted");
+  else if (!m_VFS->waitInactive(std::chrono::seconds(5)))
     log::warn("the virtual file system is still mounted, refreshing when it is not");
 
-  if (const auto reason = m_VFS->takeLostReason(); !reason.isEmpty()) {
-    log::error("the virtual file system stopped while the program was running: {}",
-               reason);
-
-    // without a user interface (command line runs), only logged
-    if (m_UserInterface)
-      QMessageBox::warning(
-          m_UserInterface->mainWindow(), tr("Virtual file system"),
-          tr("The virtual file system stopped while the program was running: %1\n\n"
-             "Files the program wrote after that point may be missing from the "
-             "overwrite directory or the mods.")
-              .arg(reason));
-  }
+  m_VfsLossReport.report();
 #endif
 
   // need to remove our stored load order because it may be outdated if a
@@ -2294,8 +2341,8 @@ std::vector<Mapping> OrganizerCore::fileMapping(const QString& profileName,
   }
 
   // the order is the priority: mods, local saves, overwrite, plugins
-  auto modMappings = buildModMappings(activeMods, dataMaps,
-                                      m_Settings.paths().overwrite(), customOverwrite);
+  auto modMappings   = buildModMappings(activeMods, dataMaps,
+                                        m_Settings.paths().overwrite(), customOverwrite);
   MappingType result = std::move(modMappings.mods);
 
   if (m_CurrentProfile->localSavesEnabled()) {
