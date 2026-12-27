@@ -1377,8 +1377,10 @@ void ModListViewActions::moveOverwriteContentsTo(const QString& absolutePath) co
     }
 
   } else {
+    // "/*" converted with the rest: a "\\*" is part of a name on Linux, where nothing
+    // matched it and nothing was moved
     successful =
-        shellMove((QDir::toNativeSeparators(overwriteInfo->absolutePath()) + "\\*"),
+        shellMove((QDir::toNativeSeparators(overwriteInfo->absolutePath() + "/*")),
                   (QDir::toNativeSeparators(absolutePath)), false, m_parent);
   }
 

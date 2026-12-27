@@ -50,6 +50,8 @@ along with Mod Organizer.  If not, see <http://www.gnu.org/licenses/>.
 #include "modinforegular.h"
 #include "modlist.h"
 #include "modlistcontextmenu.h"
+#include "modlists/exportdialog.h"
+#include "modlists/importflow.h"
 #include "modlistviewactions.h"
 #include "motddialog.h"
 #include "nexusimagecache.h"
@@ -57,11 +59,9 @@ along with Mod Organizer.  If not, see <http://www.gnu.org/licenses/>.
 #include "nexuspagepanel.h"
 #include "nxmaccessmanager.h"
 #include "organizercore.h"
-#include "modlists/exportdialog.h"
-#include "modlists/importflow.h"
-#include "pluginpaths.h"
 #include "overwriteinfodialog.h"
 #include "pluginlist.h"
+#include "pluginpaths.h"
 #include "previewdialog.h"
 #include "previewgenerator.h"
 #include "problemsdialog.h"
@@ -118,8 +118,8 @@ along with Mod Organizer.  If not, see <http://www.gnu.org/licenses/>.
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QEvent>
-#include <QFileIconProvider>
 #include <QFileDialog>
+#include <QFileIconProvider>
 #include <QFont>
 #include <QFuture>
 #include <QHash>
@@ -508,6 +508,13 @@ MainWindow::MainWindow(Settings& settings, OrganizerCore& organizerCore,
     if (isHidden()) {
       m_SystemTrayManager->restoreFromSystemTray();
     }
+#ifndef _WIN32
+    // the game plugin may have moved to a new Proton prefix before the program ran: the
+    // open list and its watcher still have the saves directory of before
+    if (ui->tabWidget->currentWidget() == ui->savesTab) {
+      m_SavesTab->refreshSaveList();
+    }
+#endif
   });
 
   connect(m_OrganizerCore.modList(), &ModList::showMessage, [=](auto&& message) {
@@ -580,8 +587,8 @@ void MainWindow::setupModList()
   });
 
   // Nexus page tab of the left side panel
-  m_NexusImageCache = new NexusImageCache(
-      Settings::instance().paths().cache() + "/nexus-images", this);
+  m_NexusImageCache =
+      new NexusImageCache(Settings::instance().paths().cache() + "/nexus-images", this);
   m_NexusPagePanel = new NexusPagePanel(*m_NexusImageCache, ui->leftPanelTabs);
 
   {
@@ -2497,8 +2504,7 @@ modlists::ImportFlow& MainWindow::importFlow()
       if (ui->sortButton->isEnabled()) {
         ui->sortButton->click();
       } else {
-        QMessageBox::information(this, tr("Sort with LOOT"),
-                                 ui->sortButton->toolTip());
+        QMessageBox::information(this, tr("Sort with LOOT"), ui->sortButton->toolTip());
       }
     });
   }
