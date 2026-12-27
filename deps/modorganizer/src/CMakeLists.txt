@@ -148,15 +148,20 @@ set(_organizer_launch_sources
 # the desktop integration of the Linux build: logins in the Secret Service
 # (secretstore_linux.cpp, over secretservice_linux.cpp) and the nxm:// handler
 # (nxmhandler_linux.cpp), spec of Phase 4a
-# and the display check of main() (displaycheck_linux.cpp, Phase 4c.2), and the update
-# of the AppImage (selfupdate_linux.cpp, Phase 5)
+# and the display check of main() (displaycheck_linux.cpp, Phase 4c.2), the update of the
+# AppImage (selfupdate_linux.cpp, Phase 5) and the message about the files of the
+# single-instance check left by another user (instancefiles_linux.cpp)
 set(_organizer_desktop_sources
 	fileicons.cpp
 	linux/displaycheck_linux.cpp
+	linux/instancefiles_linux.cpp
 	linux/nxmhandler_linux.cpp
+	modllink.cpp
 	nexuspage.cpp
+	settingsutilities.cpp
 	linux/secretstore_linux.cpp
-	linux/selfupdate_linux.cpp)
+	linux/selfupdate_linux.cpp
+	linux/settingsutilities_linux.cpp)
 
 # the modlists (export a profile as a .mo2list and import it): the model and the
 # code without interface. Append the .cpp files of modlists/ that do not use widgets.

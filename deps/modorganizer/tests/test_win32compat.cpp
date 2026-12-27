@@ -51,7 +51,7 @@ TEST(Win32Compat, ReadsIniValues)
                                 "[Display]\n"
                                 "iSize H=1080\n"
                                 "[general]\n"
-                                "late=merged\n");
+                                "late=ignored\n");
 
   wchar_t buffer[260];
 
@@ -69,9 +69,9 @@ TEST(Win32Compat, ReadsIniValues)
       0u);
   EXPECT_STREQ(buffer, L"");
 
-  // keys of a repeated section are added to the first one
-  GetPrivateProfileStringW(L"General", L"late", L"", buffer, 260, ini.c_str());
-  EXPECT_STREQ(buffer, L"merged");
+  // only the first section of a name is read
+  GetPrivateProfileStringW(L"General", L"late", L"dflt", buffer, 260, ini.c_str());
+  EXPECT_STREQ(buffer, L"dflt");
 
   // missing key, section or file: the default, without its trailing blanks
   EXPECT_EQ(GetPrivateProfileStringW(L"General", L"missing", L"dflt  ", buffer, 260,
@@ -103,12 +103,13 @@ TEST(Win32Compat, ListsIniSectionsAndKeys)
 
   const auto n = GetPrivateProfileSectionNamesW(
       buffer.data(), static_cast<DWORD>(buffer.size()), ini.c_str());
-  EXPECT_EQ(n, 16u);  // "General\0Display\0"
-  EXPECT_EQ(split(buffer.data()), (std::vector<std::wstring>{L"General", L"Display"}));
+  EXPECT_EQ(n, 24u);  // "General\0Display\0general\0"
+  EXPECT_EQ(split(buffer.data()),
+            (std::vector<std::wstring>{L"General", L"Display", L"general"}));
 
   GetPrivateProfileStringW(L"general", nullptr, nullptr, buffer.data(),
                            static_cast<DWORD>(buffer.size()), ini.c_str());
-  EXPECT_EQ(split(buffer.data()), (std::vector<std::wstring>{L"b", L"a", L"c"}));
+  EXPECT_EQ(split(buffer.data()), (std::vector<std::wstring>{L"b", L"a"}));
 
   // truncated lists still end with two nulls
   EXPECT_EQ(GetPrivateProfileSectionNamesW(buffer.data(), 6, ini.c_str()), 4u);

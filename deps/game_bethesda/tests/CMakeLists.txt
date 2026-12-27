@@ -3,10 +3,15 @@ cmake_minimum_required(VERSION 3.16)
 find_package(GTest REQUIRED)
 find_package(mo2-uibase CONFIG REQUIRED)
 
-# Skyrim SE, and the Steam games that xEdit supports (test_steam_games_linux.cpp): loads
+# Skyrim SE, and the Steam games that xEdit supports (test_steam_games_linux.cpp), also
+# with a prefix created while Mod Organizer is open (test_late_prefix_linux.cpp): loads
 # the plugins like Mod Organizer does (QPluginLoader)
-add_executable(game_bethesda_tests test_skyrimse_linux.cpp test_steam_games_linux.cpp)
+add_executable(game_bethesda_tests test_skyrimse_linux.cpp test_steam_games_linux.cpp
+	test_late_prefix_linux.cpp)
 mo2_configure_tests(game_bethesda_tests NO_SOURCES NO_MAIN WARNINGS OFF)
+# MockOrganizer.h
+target_include_directories(game_bethesda_tests PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../../plugin_python/tests/mocks)
 target_compile_definitions(game_bethesda_tests PRIVATE
 	SKYRIMSE_PLUGIN="$<TARGET_FILE:game_skyrimse>"
 	GAME_PLUGIN_SKYRIM="$<TARGET_FILE:game_skyrim>"

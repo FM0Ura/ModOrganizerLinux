@@ -53,6 +53,9 @@ bool GameGamebryo::init(MOBase::IOrganizer* moInfo)
 {
   m_Organizer = moInfo;
   m_Organizer->onAboutToRun([this](const auto& binary) {
+#ifndef _WIN32
+    moveToNewPrefix();
+#endif
     return prepareIni(binary);
   });
 #ifndef _WIN32
@@ -443,7 +446,12 @@ QString GameGamebryo::getSpecialPath(const QString& name)
 QString GameGamebryo::determineMyGamesPath(const QString& gameName) const
 {
 #ifndef _WIN32
-  if (const auto user = protonUserFolder(); !user.isEmpty())
+  // for moveToNewPrefix()
+  m_MyGamesName = gameName;
+
+  const auto user   = protonUserFolder();
+  m_MyGamesInPrefix = !user.isEmpty();
+  if (m_MyGamesInPrefix)
     return user + "/Documents/My Games/" + gameName;
 #endif
   const QString pattern = "%1/My Games/" + gameName;

@@ -1,5 +1,5 @@
-// Mod Organizer as the handler of nxm:// links (nxmhandler_linux.h, spec of Phase 4a,
-// section 4).
+// Mod Organizer as the handler of nxm:// and modl:// links (nxmhandler_linux.h, spec of
+// Phase 4a, section 4).
 
 #include "nxmhandler_linux.h"
 
@@ -105,7 +105,7 @@ namespace
     return writeFile(desktopFilePath(), content, error);
   }
 
-  // the desktop file of both handlers: only the name, the comment, the argument that
+  // the desktop file of all the handlers: only the name, the comment, the argument that
   // takes the link or file and the MIME type differ
   QString desktopFile(const Environment& env, const QString& name,
                       const QString& comment, const QString& arg,
@@ -327,6 +327,27 @@ namespace
     });
   }
 
+  // brings the desktop file of modl links up to date when the user has registered them
+  // (registerModlHandler() wrote it), so that it follows an AppImage that was moved;
+  // the default handler is not changed
+  void updateModlFile()
+  {
+    if (!QFileInfo::exists(modlDesktopFilePath())) {
+      return;
+    }
+
+    try {
+      const auto env = currentEnvironment();
+      QString error;
+      if (needsRewrite(modlDesktopFilePath(), env.version) &&
+          !writeFile(modlDesktopFilePath(), modlDesktopFileContent(env), error)) {
+        MOBase::log::warn("cannot update the handler of modl links: {}", error);
+      }
+    } catch (const std::exception& e) {
+      MOBase::log::warn("cannot update the handler of modl links: {}", e.what());
+    }
+  }
+
   // update-desktop-database (failure only logged), then `done`
   void updateDatabase(const Done& done)
   {
@@ -404,6 +425,14 @@ QString desktopFileContent(const Environment& env)
   return desktopFile(env, QStringLiteral("Mod Organizer 2 (nxm links)"),
                      QStringLiteral("Download Nexus Mods links with Mod Organizer 2"),
                      QStringLiteral("%u"), QString::fromLatin1(MimeType), true);
+}
+
+QString modlDesktopFileContent(const Environment& env)
+{
+  return desktopFile(
+      env, QStringLiteral("Mod Organizer 2 (modl links)"),
+      QStringLiteral("Download mods from modl links with Mod Organizer 2"),
+      QStringLiteral("%u"), QString::fromLatin1(ModlMimeType), true);
 }
 
 QString mo2listDesktopFileContent(const Environment& env)
@@ -560,6 +589,11 @@ QString desktopFilePath()
   return applicationsDir() + "/" + QLatin1String(DesktopFileName);
 }
 
+QString modlDesktopFilePath()
+{
+  return applicationsDir() + "/" + QLatin1String(ModlDesktopFileName);
+}
+
 QString mimeDir()
 {
   return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
@@ -606,6 +640,19 @@ vfsbridge::Command setDefaultCommand()
   return vfsbridge::helperCommand(
       "xdg-mime",
       {"default", QString::fromLatin1(DesktopFileName), QString::fromLatin1(MimeType)});
+}
+
+vfsbridge::Command modlQueryCommand()
+{
+  return vfsbridge::helperCommand(
+      "xdg-mime", {"query", "default", QString::fromLatin1(ModlMimeType)});
+}
+
+vfsbridge::Command modlSetDefaultCommand()
+{
+  return vfsbridge::helperCommand("xdg-mime",
+                                  {"default", QString::fromLatin1(ModlDesktopFileName),
+                                   QString::fromLatin1(ModlMimeType)});
 }
 
 vfsbridge::Command updateDatabaseCommand(const QString& dir)
@@ -690,12 +737,54 @@ void registerHandler(bool force, Done done)
 
     // independent of the nxm result, which is what `done` gets
     registerMo2list(force, [done, ok, message] {
-      // once, for both desktop files
+      updateModlFile();
+
+      // once, for all the desktop files
       updateDatabase([done, ok, message](bool, const QString&) {
         done(ok, message);
       });
     });
   });
+}
+
+void registerModlHandler(Done done)
+{
+  QString content;
+  vfsbridge::Command query, set;
+
+  try {
+    content = modlDesktopFileContent(currentEnvironment());
+    query   = modlQueryCommand();
+    set     = modlSetDefaultCommand();
+  } catch (const std::exception& e) {
+    finish(done, false, QString::fromStdString(e.what()));
+    return;
+  }
+
+  // the query first, so that nothing is written on a host without xdg-mime
+  run(query,
+      [content, set, done](bool ok, const QString& current, const QString& queryError) {
+        if (!ok) {
+          done(false, queryError);
+          return;
+        }
+        MOBase::log::debug("modl links were handled by '{}'", current);
+
+        QString error;
+        if (!writeFile(modlDesktopFilePath(), content, error)) {
+          done(false, error);
+          return;
+        }
+
+        run(set, [done](bool ok, const QString&, const QString& error) {
+          if (!ok) {
+            done(false, error);
+            return;
+          }
+          MOBase::log::debug("Mod Organizer is now the handler of modl links");
+          updateDatabase(done);
+        });
+      });
 }
 
 void dump()
