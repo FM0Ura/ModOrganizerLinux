@@ -385,6 +385,7 @@ Fase 1: Artefato `mo2-linux-install` da [execução Linux #28](https://github.co
 
 - Carteira trancada (KWallet/GNOME Keyring): a interface espera o prompt de desbloqueio do Secret Service (a libsecret é síncrona).
 - Uma instalação do MO2 trata todos os links `nxm://` (a última registrada).
+- Navegador personalizado (Settings, Nexus): `%1` é a URL, passada num único argumento e sem shell; sem `%1` o comando roda sem a URL; um comando inválido só registra a falha no log. No distrobox, roda no host.
 - Links `modl://` só são registrados pelo botão das configurações gerais (o MO2 não pergunta ao abrir, como o `nxmhandler.exe` faz no Windows), e só com endereços `https://`.
 - Com o MO2 fechado, um link `nxm://` abre a última instância usada.
 - Sem Secret Service, as credenciais ficam só em memória até fechar o MO2 (aviso único; nada vai para o disco).
