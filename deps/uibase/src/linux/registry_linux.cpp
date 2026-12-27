@@ -9,7 +9,9 @@
 // - a null key removes the whole section, a null value removes the key,
 // - every other byte of the file is preserved; new lines use the file's line ending
 //   (CRLF for new files and files without line breaks, these are Windows INI files),
-// - the file keeps its encoding (see iniencoding_linux.h), new files are UTF-8,
+// - the file keeps its encoding (see iniencoding_linux.h); the first text that isn't
+//   ASCII makes a file Windows-1252, as the ANSI functions of the games read it, or
+//   UTF-8 when Windows-1252 doesn't have it or the reader would take it for UTF-8,
 // - text that the encoding of the file doesn't have is refused (EILSEQ) without
 //   changing the file, and so are UTF-16BE files,
 // - a file without write permission for its owner is the equivalent of the read-only
@@ -32,6 +34,7 @@
 #include <QMessageBox>
 #include <QString>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +60,7 @@ namespace
   {
     QByteArray bom;
     linux::IniEncoding encoding;
+    bool ascii;  // no BOM and only ASCII, new files included: any encoding fits
     std::vector<Line> lines;
     QString eol;
   };
@@ -211,6 +215,9 @@ namespace
     IniFile ini;
     ini.bom      = decoded.bom;
     ini.encoding = decoded.encoding;
+    ini.ascii    = std::all_of(data.begin(), data.end(), [](char c) {
+      return static_cast<unsigned char>(c) < 0x80;
+    });
     ini.eol      = (text.contains("\r\n") || !text.contains('\n')) ? "\r\n" : "\n";
 
     qsizetype start = 0;
@@ -237,6 +244,15 @@ namespace
     for (const auto& line : ini.lines) {
       out.text += line.text + line.terminator;
     }
+
+    if (ini.ascii) {
+      const auto ansi =
+          linux::encodeIni({ini.bom, linux::IniEncoding::Windows1252, out.text});
+      if (ansi && linux::decodeIni(*ansi).text == out.text) {
+        return ansi;
+      }
+    }
+
     return linux::encodeIni(out);
   }
 
