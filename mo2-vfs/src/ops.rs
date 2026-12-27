@@ -5,8 +5,8 @@
 //! copy to the create layer. In a root with only file mappings the original layer is the
 //! create layer (`Layer::protected`).
 
-use crate::layer::{LayerId, Layers};
-use crate::name::fold;
+use crate::layer::{Layer, LayerId, Layers};
+use crate::name::{fold, fold_path};
 use crate::tree::{Kind, Node, NodeId, Origin, TMP_PREFIX, Tree};
 use rustix::fs::FileType;
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, Timestamps, fchmod, futimens};
@@ -64,6 +64,24 @@ pub fn create_layer_for(_tree: &Tree, layers: &Layers, vpath: &Path) -> Option<L
         .rev()
         .find(|l| l.create && l.file.is_none() && under_target(layers, l.id, vpath))
         .map(|l| l.id)
+}
+
+/// The file mapping that takes a file created at `vpath`, where the tree has none: a program
+/// that saves by deleting the mapped file (the profile's plugins.txt) and writing it again
+/// must reach the mapped file, as in USVFS. A create layer above the mapping keeps its files,
+/// unless the mapped file itself is what was deleted.
+fn vacated_file_mapping<'a>(tree: &Tree, layers: &'a Layers, vpath: &Path) -> Option<&'a Layer> {
+    let key = fold_path(vpath);
+    let layer = layers
+        .list
+        .iter()
+        .rev()
+        .find(|l| l.file.is_some() && fold_path(&l.target) == key)?;
+    let file = layer.file.as_deref()?;
+    let on_top = create_layer_for(tree, layers, vpath).is_none_or(|c| c < layer.id);
+    let deleted =
+        || statat(&layer.dir, file, AtFlags::SYMLINK_NOFOLLOW).err() == Some(Errno::NOENT);
+    (on_top || deleted()).then_some(layer)
 }
 
 /// Real directory (relative to the layer fd) that corresponds to the virtual directory
@@ -133,13 +151,8 @@ pub fn open(layers: &Layers, node: &Node, flags: OFlags) -> Result<OwnedFd, Errn
     )
 }
 
-/// Validation shared by create and mkdir: returns the create layer and the real directory.
-fn prepare_create(
-    tree: &Tree,
-    layers: &Layers,
-    parent: NodeId,
-    name: &OsStr,
-) -> Result<(LayerId, PathBuf), Errno> {
+/// Validation shared by create and mkdir: `name` can be added to `parent`.
+fn check_vacant(tree: &Tree, parent: NodeId, name: &OsStr) -> Result<(), Errno> {
     valid_name(name)?;
     if tree.node(parent).kind != Kind::Dir {
         return Err(Errno::NOTDIR);
@@ -147,6 +160,16 @@ fn prepare_create(
     if tree.child(parent, name).is_some() {
         return Err(Errno::EXIST);
     }
+    Ok(())
+}
+
+/// The create layer for a new entry and the real directory (made if missing) in it.
+fn prepare_create(
+    tree: &Tree,
+    layers: &Layers,
+    parent: NodeId,
+    name: &OsStr,
+) -> Result<(LayerId, PathBuf), Errno> {
     let vpath = tree.path_of(parent).join(name);
     let layer = create_layer_for(tree, layers, &vpath).ok_or_else(|| {
         tracing::warn!(path = %vpath.display(), "no create layer covers this path");
@@ -165,12 +188,24 @@ pub fn create_file(
     mode: Mode,
     flags: OFlags,
 ) -> Result<(NodeId, OwnedFd), Errno> {
-    let (layer, rel_dir) = prepare_create(tree, layers, parent, name)?;
-    let rel = rel_dir.join(name);
+    check_vacant(tree, parent, name)?;
+    let vpath = tree.path_of(parent).join(name);
+    let (layer, rel, disposition) = match vacated_file_mapping(tree, layers, &vpath) {
+        // Not exclusive: the source may have been written again outside the mount.
+        Some(l) => (
+            l.id,
+            PathBuf::from(l.file.as_deref().unwrap_or_default()),
+            OFlags::TRUNC,
+        ),
+        None => {
+            let (layer, rel_dir) = prepare_create(tree, layers, parent, name)?;
+            (layer, rel_dir.join(name), OFlags::EXCL)
+        }
+    };
     let fd = openat(
         &layers.list[layer].dir,
         &rel,
-        flags | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        flags | OFlags::CREATE | disposition | OFlags::CLOEXEC,
         mode,
     )?;
     let node = Node {
@@ -191,6 +226,7 @@ pub fn mkdir(
     name: &OsStr,
     mode: Mode,
 ) -> Result<NodeId, Errno> {
+    check_vacant(tree, parent, name)?;
     let (layer, rel_dir) = prepare_create(tree, layers, parent, name)?;
     let rel = rel_dir.join(name);
     let dir = &layers.list[layer].dir;
@@ -461,6 +497,14 @@ pub fn rename(
     }
 
     let new_vpath = tree.path_of(new_parent).join(new_name);
+    // The same when the mapped file was deleted first: the copy then creates it again.
+    if src_kind == Kind::File
+        && !same
+        && dest.is_none()
+        && vacated_file_mapping(tree, layers, &new_vpath).is_some()
+    {
+        return Err(Errno::XDEV);
+    }
     let old_vpath = tree.path_of(src);
     let src_origin = tree.node(src).origin.clone();
     let src_layer = layers.list.get(src_origin.layer).ok_or(Errno::IO)?;
@@ -1347,6 +1391,89 @@ mod tests {
             std::fs::read_to_string(fx.p("extra/custom.ini")).unwrap(),
             "c"
         );
+    }
+
+    #[test]
+    fn recreating_a_deleted_file_mapping_writes_the_mapped_file() {
+        let mut fx = file_only_fixture(&[], &[("prof/plugins.txt", "plugins.txt")]);
+        fx.unlink("", "plugins.txt").unwrap();
+        assert!(!fx.p("prof/plugins.txt").exists());
+        // another spelling: the mapped file keeps its own name
+        fx.create("", "Plugins.TXT").unwrap();
+        assert!(fx.p("prof/plugins.txt").is_file());
+        assert!(!fx.p("prof/Plugins.TXT").exists());
+        assert!(!fx.p("orig/Plugins.TXT").exists());
+        assert_eq!(fx.layer_of("plugins.txt"), 1);
+        let t = fx.rebuild();
+        assert_eq!(
+            t.node(t.lookup(Path::new("plugins.txt")).unwrap())
+                .origin
+                .layer,
+            1
+        );
+        // and again
+        fx.unlink("", "plugins.txt").unwrap();
+        fx.create("", "plugins.txt").unwrap();
+        assert!(fx.p("prof/plugins.txt").is_file());
+        assert!(!fx.p("orig/plugins.txt").exists());
+    }
+
+    #[test]
+    fn recreating_a_file_mapping_replaces_a_source_written_meanwhile() {
+        let mut fx = file_only_fixture(&[], &[("prof/plugins.txt", "plugins.txt")]);
+        fx.unlink("", "plugins.txt").unwrap();
+        write(&fx.p("prof"), "plugins.txt", "written outside the mount");
+        fx.create("", "plugins.txt").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(fx.p("prof/plugins.txt")).unwrap(),
+            ""
+        );
+        assert!(!fx.p("orig/plugins.txt").exists());
+    }
+
+    #[test]
+    fn rename_onto_a_deleted_file_mapping_is_exdev() {
+        let mut fx = file_only_fixture(&["new.tmp"], &[("prof/plugins.txt", "plugins.txt")]);
+        fx.unlink("", "plugins.txt").unwrap();
+        assert_eq!(
+            fx.rename("", "new.tmp", "", "Plugins.txt").err(),
+            Some(Errno::XDEV)
+        );
+        assert!(fx.p("orig/new.tmp").exists());
+        assert!(!fx.p("orig/Plugins.txt").exists());
+    }
+
+    /// A create layer above the mapping: the mapping only gets the file back when it was the
+    /// mapped file that was deleted.
+    #[test]
+    fn recreating_under_a_create_layer_keeps_an_untouched_mapped_file() {
+        let build = |ov: &str| {
+            let tmp = TempDir::new().unwrap();
+            std::fs::create_dir_all(tmp.path().join("orig")).unwrap();
+            write(tmp.path(), "extra/custom.ini", "c");
+            write(tmp.path(), ov, "n");
+            let specs = vec![
+                spec(tmp.path().join("extra/custom.ini"), "x.ini", false, false),
+                spec(tmp.path().join("ov"), "", true, true),
+            ];
+            assemble(tmp, specs)
+        };
+        // overwrite wins: deleting and creating stays there
+        let mut fx = build("ov/x.ini");
+        fx.unlink("", "x.ini").unwrap();
+        fx.create("", "x.ini").unwrap();
+        assert!(fx.p("ov/x.ini").is_file());
+        assert_eq!(
+            std::fs::read_to_string(fx.p("extra/custom.ini")).unwrap(),
+            "c"
+        );
+        // the mapping wins: the mapped file comes back
+        let mut fx = build("ov/other");
+        fx.unlink("", "x.ini").unwrap();
+        assert!(!fx.p("extra/custom.ini").exists());
+        fx.create("", "x.ini").unwrap();
+        assert!(fx.p("extra/custom.ini").is_file());
+        assert!(!fx.p("ov/x.ini").exists());
     }
 
     #[test]
