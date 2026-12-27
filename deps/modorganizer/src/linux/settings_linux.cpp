@@ -13,7 +13,23 @@ using namespace MOBase;
 
 void Settings::registerAsMODLHandler(bool force, bool includeNxm)
 {
-  // there is no modl:// handler on Linux (it only exists in nxmhandler.exe)
+  // only when the user asks for it: unlike nxm links, nothing is registered at startup
+  // (includeNxm without force), where nxmhandler.exe of Windows asks first
+  if (force) {
+    nxmhandler::registerModlHandler([](bool ok, const QString& message) {
+      if (ok) {
+        QMessageBox::information(
+            nullptr, QObject::tr("modl links"),
+            QObject::tr("Mod Organizer now handles modl:// links."));
+      } else {
+        QMessageBox::critical(
+            nullptr, QObject::tr("Failed"),
+            QObject::tr("Failed to register Mod Organizer for modl:// links: %1")
+                .arg(message));
+      }
+    });
+  }
+
   if (includeNxm) {
     nexus().registerAsNXMHandler(force);
   }

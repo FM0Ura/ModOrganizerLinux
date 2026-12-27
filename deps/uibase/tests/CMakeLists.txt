@@ -22,3 +22,13 @@ if (NOT WIN32)
 endif()
 mo2_configure_tests(uibase-tests NO_SOURCES NO_MAIN NO_MOCK WARNINGS 4 AUTOMOC OFF)
 target_link_libraries(uibase-tests PRIVATE uibase)
+
+# TutorialControl needs widgets, so a QApplication (offscreen) of its own instead of the
+# QCoreApplication of test_main.cpp
+if (NOT WIN32)
+	add_executable(uibase-tutorial-tests
+		tutorialcontrol_main.cpp test_tutorialcontrol.cpp)
+	mo2_configure_tests(uibase-tutorial-tests NO_SOURCES NO_MAIN NO_MOCK WARNINGS 4
+		AUTOMOC OFF)
+	target_link_libraries(uibase-tutorial-tests PRIVATE uibase)
+endif()

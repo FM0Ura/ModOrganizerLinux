@@ -838,6 +838,10 @@ bool ProcessRunner::shouldRefresh(Results r) const
 
 ProcessRunner::Results ProcessRunner::postRun()
 {
+  // the loss of the virtual file system is told by afterRun() or, when it isn't called,
+  // as this ends
+  const VfsLossReport::Run vfsRun(m_core.vfsLossReport());
+
   const bool mustWait = (m_waitFlags & ForceWait);
 
   if (!m_sp.hooked && !mustWait) {
