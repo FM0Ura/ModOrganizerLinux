@@ -46,8 +46,8 @@ Organizer monta a pasta virtual com os seus mods, executa o programa do Windows 
 `umu-run` no prefixo do Proton do jogo e desmonta quando ele termina.
 
 - Um jogo e uma ferramenta não rodam ao mesmo tempo no mesmo prefixo.
-- Jogos com uma DLL "proxy" (CET e RED4ext do Cyberpunk 2077, FAR do NieR:Automata, Script
-  Extender do Baldur's Gate 3) precisam de um `WINEDLLOVERRIDES`; veja [Jogos](games.md).
+- Mods com uma DLL "proxy" (CET e RED4ext do Cyberpunk 2077, FAR do NieR:Automata, Script
+  Extender do Baldur's Gate 3) carregam sozinhos; para outras DLLs, veja [Jogos](games.md).
 - Para BodySlide, Nemesis, Pandora ou xEdit, veja [Jogos](games.md#ferramentas-bodyslide-nemesis-pandora-xedit).
 - Se faltar o `umu-run` ou o `fusermount3`, o Mod Organizer avisa.
 

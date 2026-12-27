@@ -307,11 +307,9 @@ public:
   void updateForcedLibraries(
       const QList<ExecutableForcedLoadSetting>& forcedLibraries) override
   {
-    // forced libraries are DLLs injected by usvfs into the started programs
-    if (!forcedLibraries.isEmpty()) {
-      log::debug("forced libraries are not supported on Linux, {} ignored",
-                 forcedLibraries.size());
-    }
+    // usvfs injects these DLLs into the started programs; here proton::makeLaunch()
+    // has Wine load them with WINEDLLOVERRIDES
+    Q_UNUSED(forcedLibraries);
   }
 
   QString name() const override { return "mo2-vfs"; }

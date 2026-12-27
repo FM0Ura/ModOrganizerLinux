@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -52,6 +53,14 @@ def replace_variables(value: str, game: BasicGame) -> str:
                 QStandardPaths.StandardLocation.DocumentsLocation
             ),
         )
+    for variable, folder in (("%APPDATA%", "Roaming"), ("%LOCALAPPDATA%", "Local")):
+        if value.find(variable) != -1:
+            value = value.replace(
+                variable,
+                os.environ.get(variable.strip("%"), "")
+                if sys.platform == "win32"
+                else f"%USERPROFILE%/AppData/{folder}",
+            )
     if value.find("%USERPROFILE%") != -1:
         profile = _proton_folder("user_profile", game)
         value = value.replace(
@@ -68,6 +77,27 @@ def replace_variables(value: str, game: BasicGame) -> str:
     if value.find("%GAME_PATH%") != -1:
         value = value.replace("%GAME_PATH%", game.gameDirectory().absolutePath())
 
+    return value
+
+
+# The properties of a game that hold paths
+_PATH_PROPERTIES = {
+    "GameBinary",
+    "GameLauncher",
+    "GameDataPath",
+    "GameDocumentsDirectory",
+    "GameSavesDirectory",
+    "GameIniFiles",
+}
+
+
+def _native_path(value: object) -> object:
+    """Linux: a path property with / instead of the \\ of Windows."""
+    if sys.platform != "win32":
+        if isinstance(value, str):
+            return re.sub(r"\\+", "/", value)
+        if isinstance(value, list):
+            return [_native_path(v) for v in value]  # type: ignore
     return value
 
 
@@ -108,6 +138,8 @@ class BasicGameMapping(Generic[_T]):
 
         if hasattr(game, self._exposed_name):
             value = getattr(game, self._exposed_name)
+            if self._exposed_name in _PATH_PROPERTIES:
+                value = _native_path(value)
 
             if self._apply_fn is not None:
                 try:

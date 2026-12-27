@@ -46,8 +46,9 @@ Organizer mounts the virtual folder with your mods, runs the Windows program thr
 `umu-run` in the Proton prefix of the game, and unmounts when it ends.
 
 - A game and a tool cannot run at the same time in the same prefix.
-- Games that ship a "proxy" DLL (Cyberpunk 2077's CET and RED4ext, NieR:Automata's FAR,
-  Baldur's Gate 3's Script Extender) need a `WINEDLLOVERRIDES` entry; see [Games](games.md).
+- Mods that load through a "proxy" DLL (Cyberpunk 2077's CET and RED4ext, NieR:Automata's
+  FAR, Baldur's Gate 3's Script Extender) load on their own; for other DLLs, see
+  [Games](games.md#proxy-dlls-wine-dll-overrides).
 - To run tools such as BodySlide, Nemesis, Pandora or xEdit, see [Games](games.md#tools).
 - The first time a program runs, and later, Mod Organizer tells you if `umu-run` or
   `fusermount3` is missing.

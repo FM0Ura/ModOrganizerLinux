@@ -44,7 +44,7 @@ A fix inside Mod Organizer is still open.
 - With Proton the game opens through Mod Organizer, but a save whose name has an accent
   was not written ("Failed to create dir..."). Not yet compared with the game opened from
   Steam without Mod Organizer.
-- The Script Extender needs the DLL override in [Games](games.md#proxy-dlls-wine-dll-overrides).
+- The Script Extender loads through a proxy DLL; see [Games](games.md#proxy-dlls-wine-dll-overrides).
 
 ## The built-in web view and your own certificate authorities
 

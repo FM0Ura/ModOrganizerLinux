@@ -286,12 +286,23 @@ ProcessRunner::Results ProcessRunner::run()
              "/run-" + m_sp.binary.completeBaseName() + ".log";
   }
 
+  // as on Windows, only for the programs that run with the virtual file system
+  QStringList forcedLibraries;
+  if (m_sp.hooked) {
+    for (const auto& library : m_forcedLibraries) {
+      if (library.enabled()) {
+        forcedLibraries.append(library.library());
+      }
+    }
+  }
+
   VfsSpawnRequest request;
   try {
     const auto* game = m_core.managedGame();
-    request          = proton::makeLaunch(
-        {launchBinary, m_sp.arguments, launchDirectory, m_sp.steamAppID,
-         game ? game->steamAPPId() : QString(), m_sp.proton, m_sp.environment, output});
+    request =
+        proton::makeLaunch({launchBinary, m_sp.arguments, launchDirectory,
+                            m_sp.steamAppID, game ? game->steamAPPId() : QString(),
+                            m_sp.proton, m_sp.environment, output, forcedLibraries});
   } catch (const proton::LaunchError& e) {
     showError(QString::fromStdString(e.what()));
     return Error;
