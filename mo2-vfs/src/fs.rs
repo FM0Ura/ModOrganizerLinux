@@ -630,12 +630,16 @@ impl Vfs {
             let layers = self.shared.layers();
             // The new file is served by the daemon (cached I/O). Its inode number may still
             // have passthrough files open (an unlinked file of that name, kept open), and the
-            // kernel would refuse to mix the two.
+            // kernel would refuse to mix the two. Counted before the file is created, so that
+            // no open of that number (which does not hold the tree lock to the end) takes it
+            // into passthrough meanwhile.
             let key = fold_path(&tree.path_of(pid).join(name));
-            if let Some(ino) = self.shared.inodes.lock().ino_of(&key.0)
-                && self.shared.io_modes.is_passthrough(ino)
-            {
-                return Err(Errno::ETXTBSY);
+            let known = self.shared.inodes.lock().ino_of(&key.0);
+            if let Some(ino) = known {
+                self.shared
+                    .io_modes
+                    .cached(ino)
+                    .map_err(|Conflict| Errno::ETXTBSY)?;
             }
             let (id, fd) = ops::create_file(
                 tree,
@@ -645,12 +649,26 @@ impl Vfs {
                 Mode::from_raw_mode(mode & 0o7777),
                 open_oflags(flags),
             )
-            .map_err(errno)?;
-            let key = fold_path(&tree.path_of(id));
-            let ino = self.shared.inodes.lock().ino_for(&key);
+            .map_err(|e| {
+                if let Some(ino) = known {
+                    self.shared.io_modes.closed(ino);
+                }
+                errno(e)
+            })?;
+            let ino = match known {
+                Some(ino) => ino,
+                None => {
+                    // A number nobody knows yet: nothing can have it open.
+                    let ino = self.shared.inodes.lock().ino_for(&key);
+                    self.shared
+                        .io_modes
+                        .cached(ino)
+                        .map_err(|Conflict| Errno::ETXTBSY)?;
+                    ino
+                }
+            };
             Ok((ino, tree.node(id).origin.clone(), layers, fd))
         })?;
-        self.shared.io_modes.created(ino);
         let attr = match self.attr_of(&layers, ino, Kind::File, &origin) {
             Ok(attr) => attr,
             Err(e) => {

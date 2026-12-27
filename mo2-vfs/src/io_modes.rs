@@ -91,22 +91,16 @@ impl<B: Clone> IoModes<B> {
         }
     }
 
-    /// Whether `ino` has passthrough files open.
-    pub fn is_passthrough(&self, ino: u64) -> bool {
-        matches!(
-            self.modes.lock().get(&ino),
-            Some(IoMode::Passthrough { .. })
-        )
-    }
-
-    /// Counts a new file, which the daemon serves.
-    pub fn created(&self, ino: u64) {
+    /// Counts an open of `ino` that the daemon will serve (a new file); undone by `closed`.
+    /// Once counted, no other open of `ino` can take it into passthrough.
+    pub fn cached(&self, ino: u64) -> Result<(), Conflict> {
         let mut modes = self.modes.lock();
-        match modes.get_mut(&ino) {
-            Some(IoMode::Cached(open)) | Some(IoMode::Passthrough { open, .. }) => *open += 1,
-            None => {
-                modes.insert(ino, IoMode::Cached(1));
+        match modes.entry(ino).or_insert(IoMode::Cached(0)) {
+            IoMode::Cached(open) => {
+                *open += 1;
+                Ok(())
             }
+            IoMode::Passthrough { .. } => Err(Conflict),
         }
     }
 
@@ -148,7 +142,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&id), 2, "one file is still open");
         modes.closed(INO);
         assert_eq!(Arc::strong_count(&id), 1, "the backing is let go");
-        assert!(!modes.is_passthrough(INO));
+        assert_eq!(modes.cached(INO), Ok(()), "cached opens are allowed again");
     }
 
     #[test]
@@ -176,5 +170,28 @@ mod tests {
         modes.closed(INO);
         let next = modes.open(INO, Some(Y), || Some((6, Y)));
         assert_eq!(next, Ok(Some(6)), "a refused open is not counted");
+    }
+
+    #[test]
+    fn a_new_file_conflicts_with_an_open_backing() {
+        let modes = IoModes::new();
+        let first = modes.open(INO, Some(X), || Some((5, X)));
+        assert_eq!(first, Ok(Some(5)));
+        assert_eq!(modes.cached(INO), Err(Conflict));
+        modes.closed(INO);
+        assert_eq!(modes.cached(INO), Ok(()), "a refused create is not counted");
+    }
+
+    #[test]
+    fn an_open_during_a_create_does_not_enter_passthrough() {
+        // The inode number of a name lives on, so another thread can open it while the
+        // create runs; the create is always answered as cached.
+        let modes = IoModes::new();
+        assert_eq!(modes.cached(INO), Ok(()));
+        let other = modes.open(INO, Some(X), || Some((5, X)));
+        assert_eq!(other, Ok(None), "the kernel refuses to mix the two");
+        // The create fails: only the other file is left, and its mode holds.
+        modes.closed(INO);
+        assert_eq!(modes.open(INO, Some(X), || Some((5, X))), Ok(None));
     }
 }
