@@ -537,7 +537,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 - Flake conhecido do CI: uma queda do app (core dump) no passo de seleção de instância do smoke test, vista 1 vez e não reproduzida em 60 execuções; acompanhar. Também: `--no-sandbox` do smoke deveria valer só como root.
 - Novas, da revisão por tarefa da Fase 3 (a revisão final do branch pode corrigir algumas):
   - `uibase`: o formatador de log de `QVariant` segfaulta com um `QVariant` inválido (`typeName()` nulo); contornado gravando `QString()` em vez de inválido em `environment`.
-  - `waitForAllUSVFSProcessesWithLock` pode girar sem pausa se um pid listado não aparecer em `/proc` (zumbi antes de ser reapado).
+  - ~~`waitForAllUSVFSProcessesWithLock` pode girar sem pausa se um pid listado não aparecer em `/proc` (zumbi antes de ser reapado).~~ Corrigido em 2026-12-26 (branch `fix-wait-spin`): espera o primeiro programa da lista que ainda roda e, sem nenhum, pergunta de novo a cada 100 ms.
 - `mo2-vfs`, raiz só com mappings de arquivo (2026-10-18): `unlink plugins.txt` seguido de `create plugins.txt` apaga o arquivo do perfil e cria o novo na pasta real (o USVFS redirecionaria para o mapping); mesma classe do rename sobre mapping de arquivo (que já dá `EXDEV`). Não corrigido agora.
 
 **Fase 4 (Ecossistema)**
