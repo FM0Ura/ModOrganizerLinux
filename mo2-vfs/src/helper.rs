@@ -30,8 +30,10 @@ pub fn own_start_time() -> u64 {
 /// until it ended. `Ok(false)` when that process is already gone (its pid may be another
 /// process now, which is left alone).
 pub fn kill(pid: i32, start_time: u64, timeout: Duration) -> Result<bool, String> {
-    let raw = Pid::from_raw(pid)
-        .filter(|_| pid > 1 && pid != std::process::id() as i32)
+    // checked first: from_raw() panics on a negative number in debug builds
+    let raw = (pid > 1 && pid != std::process::id() as i32)
+        .then(|| Pid::from_raw(pid))
+        .flatten()
         .ok_or_else(|| format!("invalid pid {pid}"))?;
     // opened before the checks: the signal goes to the process that was checked, even if
     // it ends meanwhile and its pid is used again
