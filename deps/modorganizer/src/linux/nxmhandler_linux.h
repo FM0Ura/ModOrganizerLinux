@@ -20,6 +20,12 @@ namespace nxmhandler
 inline constexpr char DesktopFileName[] = "org.modorganizer.ModOrganizer2.nxm.desktop";
 inline constexpr char MimeType[]        = "x-scheme-handler/nxm";
 
+// modl:// links (../modllink.h): a desktop file of their own, only written when the
+// user asks for it with the button of the settings (registerModlHandler())
+inline constexpr char ModlDesktopFileName[] =
+    "org.modorganizer.ModOrganizer2.modl.desktop";
+inline constexpr char ModlMimeType[] = "x-scheme-handler/modl";
+
 // .mo2list files (modlists): a second desktop file with the MIME type
 // application/x-mo2list (Exec ends with %f) and the shared-mime-info package that
 // maps *.mo2list to it, registered together with the nxm handler by registerHandler()
@@ -63,6 +69,9 @@ QStringList launcher(const Environment& env);
 
 // the whole desktop file; throws like launcher()
 QString desktopFileContent(const Environment& env);
+
+// the desktop file of modl links; throws like launcher()
+QString modlDesktopFileContent(const Environment& env);
 
 // the desktop file of .mo2list files; throws like launcher()
 QString mo2listDesktopFileContent(const Environment& env);
@@ -111,6 +120,7 @@ Action decide(const QString& currentDefault, bool force);
 // $XDG_DATA_HOME/applications and the desktop file in it
 QString applicationsDir();
 QString desktopFilePath();
+QString modlDesktopFilePath();
 
 // `xdg-mime query default x-scheme-handler/nxm`, `xdg-mime default <file>
 // x-scheme-handler/nxm` and `update-desktop-database <dir>`, through
@@ -118,6 +128,10 @@ QString desktopFilePath();
 vfsbridge::Command queryCommand();
 vfsbridge::Command setDefaultCommand();
 vfsbridge::Command updateDatabaseCommand(const QString& dir);
+
+// the same for x-scheme-handler/modl
+vfsbridge::Command modlQueryCommand();
+vfsbridge::Command modlSetDefaultCommand();
 
 // $XDG_DATA_HOME/mime, the package in its packages/ and the desktop file of .mo2list
 QString mimeDir();
@@ -138,10 +152,15 @@ using Done = std::function<void(bool ok, const QString& message)>;
 // registers Mod Organizer for nxm:// links (decide(), then the desktop file, `xdg-mime
 // default` and `update-desktop-database`, whose failure is only logged), then the same
 // for .mo2list files, where nothing is an error, only a logged warning (a missing
-// update-mime-database keeps the menu entry working). Asynchronous:
+// update-mime-database keeps the menu entry working). The desktop file of modl links is
+// only brought up to date, when there is one. Asynchronous:
 // `done` is always called later from the event loop of the application, never from
 // inside this call.
 void registerHandler(bool force, Done done);
+
+// registers Mod Organizer for modl:// links, whatever the current handler is; `done` is
+// called like the one of registerHandler()
+void registerModlHandler(Done done);
 
 // logs the current handler and the Exec line of our desktop file (debug), for
 // NexusSettings::dump(); waits up to 5 seconds for xdg-mime

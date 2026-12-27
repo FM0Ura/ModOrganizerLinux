@@ -32,6 +32,11 @@ Outras lojas (GOG, Epic, EA, Origin) não são detectadas.
   `~/.local/share/applications`) quando nenhum outro os trata; **Settings, Nexus** força
   isso. Depois, o "Mod Manager Download" do site do Nexus abre o Mod Organizer e baixa,
   inclusive instaladores FOMOD.
+- Para baixar por links `modl://`, registre o Mod Organizer com o botão deles em **Settings,
+  General**. Só endereços `https://` são aceitos.
+- Para abrir os links em outro navegador, marque **Custom browser** em **Settings, Nexus** e
+  informe o comando, com `"%1"` no lugar do endereço. Exemplo:
+  `flatpak run org.mozilla.firefox "%1"`.
 - Se você mover o AppImage, abra-o uma vez para o registro ser reescrito.
 
 ## Rodar o jogo e as ferramentas
