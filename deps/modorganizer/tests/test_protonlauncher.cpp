@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 namespace
@@ -97,6 +98,45 @@ TEST_F(ProtonLauncher, WindowsExeArgv)
                    "STEAM_COMPAT_CLIENT_INSTALL_PATH=" + m_steam,
                    "STEAM_COMPAT_INSTALL_PATH=" + canonical(m_game),
                    "STEAM_COMPAT_LIBRARY_PATHS=" + canonical(m_steam + "/steamapps")}));
+}
+
+namespace
+{
+QStringList dllOverrides(const VfsSpawnRequest& r)
+{
+  return r.environment.filter(QRegularExpression("^WINEDLLOVERRIDES="));
+}
+}  // namespace
+
+// the forced libraries of USVFS are proxy DLLs next to the game: Wine only loads those
+// instead of its own when told to
+TEST_F(ProtonLauncher, ForcedLibrariesBecomeDllOverrides)
+{
+  qunsetenv("WINEDLLOVERRIDES");
+  auto p            = exe("SkyrimSE.exe");
+  p.forcedLibraries = {"version.dll", "WinMM.DLL", "version.dll"};
+  EXPECT_EQ(dllOverrides(proton::makeLaunch(p)),
+            QStringList{"WINEDLLOVERRIDES=version=n,b;winmm=n,b"});
+
+  // not a DLL that the game itself asks for by name
+  p.forcedLibraries = {"C:\\mods\\x.dll", "sub/y.dll", "z.asi", "a=b.dll", ".dll", ""};
+  EXPECT_EQ(dllOverrides(proton::makeLaunch(p)), QStringList{});
+}
+
+TEST_F(ProtonLauncher, OwnDllOverridesWinOverForcedLibraries)
+{
+  auto p            = exe("SkyrimSE.exe");
+  p.forcedLibraries = {"version.dll", "winmm.dll", "dinput8.dll"};
+  p.environment     = {"WINEDLLOVERRIDES=Version.dll,*winmm=b;d3d9=n;"};
+  EXPECT_EQ(dllOverrides(proton::makeLaunch(p)),
+            QStringList{"WINEDLLOVERRIDES=Version.dll,*winmm=b;d3d9=n;dinput8=n,b"});
+
+  // those of the environment of Mod Organizer are kept too
+  p.environment.clear();
+  qputenv("WINEDLLOVERRIDES", "winmm=");
+  EXPECT_EQ(dllOverrides(proton::makeLaunch(p)),
+            QStringList{"WINEDLLOVERRIDES=winmm=;version=n,b;dinput8=n,b"});
+  qunsetenv("WINEDLLOVERRIDES");
 }
 
 TEST_F(ProtonLauncher, GameInAnotherLibraryComesFirstInTheLibraryPaths)
