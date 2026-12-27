@@ -60,14 +60,8 @@ namespace BsaPacker
 
 	bool ArchiveBuilderHelper::isExtensionBlacklisted(const path& filepath) const
 	{
-		const auto& setting = this->m_SettingsService->GetPluginSetting(SettingsService::SETTING_BLACKLISTED_FILES).toString().toStdString();
-		const auto &extension = filepath.extension().string();
-		const auto count = std::ranges::count(
-				setting | std::views::split(' '),
-				extension,
-				[](auto r)
-				{ return std::string_view(r.data(), r.size()); });
-		return count > 0;
+		const auto extension = QString::fromStdWString(filepath.extension().wstring()).toLower();
+		return SettingsService::BlacklistedExtensions(*this->m_SettingsService).contains(extension);
 	}
 
 	bool ArchiveBuilderHelper::doesPathContainFiles(const path& filepath, const std::vector<path::string_type>& files) const

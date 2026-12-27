@@ -24,6 +24,9 @@ namespace BsaPacker
 
 		static const QList<MOBase::PluginSetting>& PluginSettings;
 
+		// The extensions of SETTING_BLACKLISTED_FILES (".txt"), in lowercase
+		[[nodiscard]] static QStringList BlacklistedExtensions(const ISettingsService& settings);
+
 	private:
 		MOBase::IOrganizer* m_Organizer = nullptr;
 	};

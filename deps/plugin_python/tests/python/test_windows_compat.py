@@ -69,8 +69,23 @@ def access(path, mode):
     return os.access(path, mode)
 
 
-def call(function, *args):
-    return function(*args)
+def call(function, *args, **kwargs):
+    return function(*args, **kwargs)
+
+
+def in_thread(function, *args):
+    import threading
+
+    thread = threading.Thread(target=function, args=args)
+    thread.start()
+    thread.join()
+
+
+def in_pool(function, *args):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(function, *args).result()
 '''
 
 
@@ -263,3 +278,64 @@ def test_chmod_read_write_idioms_keep_other_bits(tree):
     win.chmod(str(f), stat.S_IREAD)
     assert stat.S_IMODE(f.stat().st_mode) == 0o555
     os.chmod(f, 0o644)
+
+
+def test_names_of_other_letters_are_not_the_same(tree):
+    # Windows compares letter by letter: SS is not the upper case of \u00df
+    game, win, _ = tree
+    (game / "stra\u00dfe.txt").write_text("x")
+    assert not win.exists(str(game / "STRASSE.TXT"))
+    (game / "\u00c1rea.txt").write_text("x")
+    assert win.exists(str(game / "\u00e1REA.txt"))
+
+
+def test_paths_given_by_name(tree):
+    game, win, linux = tree
+    win.call(os.mkdir, path=str(game / "BIN" / "new"))
+    assert (game / "Bin" / "new").is_dir()
+    win.call(os.rename, src=str(game / "bin/NEW"), dst=str(game / "BIN\\Other"))
+    assert (game / "Bin" / "Other").is_dir()
+    win.call(os.remove, path=str(game / "bin" / "vanilla.dll"))
+    assert not (game / "Bin" / "Vanilla.DLL").exists()
+    with pytest.raises(FileNotFoundError):
+        linux.call(os.rmdir, path=str(game / "bin" / "other"))
+
+
+def test_functions_given_to_a_thread(tree):
+    game, win, linux = tree
+    victim = game / "Bin" / "Vanilla.DLL"
+    with pytest.raises(FileNotFoundError):
+        linux.in_pool(os.remove, str(game / "bin" / "vanilla.dll"))
+    win.in_thread(os.remove, str(game / "bin" / "vanilla.dll"))
+    assert not victim.exists()
+    victim.write_text("x")
+    win.in_pool(os.remove, str(game / "bin" / "vanilla.dll"))
+    assert not victim.exists()
+
+
+def test_chmod_of_a_link_keeps_its_target(tree, tmp_path):
+    # Windows changes the link itself, which has no mode on Linux
+    _, win, linux = tree
+    target = tmp_path / "target"
+    target.write_text("x")
+    target.chmod(0o444)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    win.chmod(str(link), stat.S_IWRITE)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o444
+    linux.chmod(str(link), 0o644)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def test_qt_log_functions_take_any_text():
+    # PyQt raises UnicodeEncodeError for the characters that are not ASCII
+    from PyQt6 import QtCore
+
+    messages = []
+    previous = QtCore.qInstallMessageHandler(lambda _, __, text: messages.append(text))
+    try:
+        QtCore.qWarning("Star Wars\u2122")
+        QtCore.qInfo("plain")
+    finally:
+        QtCore.qInstallMessageHandler(previous)
+    assert messages == ["Star Wars\\u2122", "plain"]

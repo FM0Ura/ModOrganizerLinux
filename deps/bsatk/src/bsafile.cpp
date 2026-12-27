@@ -102,7 +102,7 @@ EErrorCode File::writeData(fstream& sourceArchive, fstream& targetArchive) const
 
   std::unique_ptr<char[]> inBuffer(new char[CHUNK_SIZE]);
 
-  if (!m_SourceFile.empty()) {
+  if (m_SourceFile.empty()) {
     // copy from source archive
 #pragma message("we may have to compress/decompress!")
     sourceArchive.seekg(m_DataOffset, fstream::beg);

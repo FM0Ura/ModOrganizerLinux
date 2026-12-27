@@ -1,5 +1,7 @@
 #include "SettingsService.h"
 
+#include <QRegularExpression>
+
 namespace BsaPacker
 {
 	const QString& SettingsService::SETTING_HIDE_LOOSE_ASSETS = QStringLiteral("hide_loose_assets");
@@ -24,5 +26,12 @@ namespace BsaPacker
 	QVariant SettingsService::GetPluginSetting(const QString& setting) const
 	{
 		return this->m_Organizer->pluginSetting(QStringLiteral("BSA Packer"), setting);
+	}
+
+	QStringList SettingsService::BlacklistedExtensions(const ISettingsService& settings)
+	{
+		// Semi-colons are the documented separator, but only spaces used to work when packing
+		static const QRegularExpression separator(QStringLiteral("[;\\s]+"));
+		return settings.GetPluginSetting(SETTING_BLACKLISTED_FILES).toString().toLower().split(separator, Qt::SkipEmptyParts);
 	}
 } // namespace BsaPacker

@@ -8,9 +8,12 @@ proxy): a plugin of the user's folder.
 
 - os.O_BINARY and the other open flags of Windows exist, with the value 0 (for the
   whole process: an attribute cannot be scoped, and 0 changes no open);
+- the log functions of Qt (qWarning() etc.) take any text, also for the whole process:
+  PyQt raises UnicodeEncodeError for the characters that are not ASCII (a mod, a path);
 - for the calls made by a registered plugin (the innermost frame outside of the
-  standard library is in one of the roots), the shipped plugins and Mod Organizer keep
-  the behavior of Linux, even when a plugin of Windows calls them back:
+  standard library is in one of the roots; for a function of the standard library that
+  runs in its own thread, the plugin that started the thread), the shipped plugins and Mod
+  Organizer keep the behavior of Linux, even when a plugin of Windows calls them back:
   - a path is looked up ignoring case, as Wine does: a component that does not exist
     is replaced by the only item of its folder with the same name ignoring case (none
     or several: the path is left as it was); reading or removing tries again with the
@@ -20,7 +23,7 @@ proxy): a plugin of the user's folder.
   - os.chmod() with a mode that would make the file unreadable by its owner (e.g.,
     stat.S_IWRITE alone) or made only of stat.S_IREAD and stat.S_IWRITE has the meaning
     of Windows: with S_IWRITE, the file is made writable, without it, read-only; the
-    other bits are kept.
+    other bits are kept. The target of a symbolic link is left alone.
 """
 
 import builtins
@@ -30,6 +33,7 @@ import os
 import stat
 import sys
 import sysconfig
+import threading
 
 _FLAGS = (
     "O_BINARY",
@@ -71,6 +75,10 @@ _CREATE = {
     "symlink": (1,),
 }
 
+# the names of the paths of these functions, when given by name
+_TWO_PATHS = ("src", "dst")
+_NAMES = {name: _TWO_PATHS for name in ("rename", "replace", "link", "symlink")}
+
 _SUPPORTS = ("fd", "dir_fd", "follow_symlinks")
 
 # the functions replaced by install(), by name, and, for each os.supports_* set, the
@@ -81,6 +89,8 @@ _ORIGINAL_SUPPORTS = {name: set() for name in _SUPPORTS}
 _roots = []
 _callers = {}
 _installed = False
+# the attribute of the threads that a plugin of Windows started
+_STARTED_BY_PLUGIN = "_mo2_started_by_windows_plugin"
 _THIS_FILE = os.path.abspath(__file__)
 
 # the frames of these folders (the standard library) are skipped: the plugin that
@@ -127,7 +137,8 @@ def from_windows_plugin():
         ):
             return _in_roots(filename)
         frame = frame.f_back
-    return False
+    # only the standard library: a function that a thread was given (os.remove)
+    return getattr(threading.current_thread(), _STARTED_BY_PLUGIN, False)
 
 
 def _lexists(path):
@@ -156,8 +167,9 @@ def resolve(path):
             names = listdir(current or ".")
         except OSError:
             names = []
-        wanted = part.casefold()
-        matches = [name for name in names if name.casefold() == wanted]
+        # not casefold(), which makes one letter two (\u00df and ss)
+        wanted = part.lower()
+        matches = [name for name in names if name.lower() == wanted]
         if len(matches) != 1:
             rest = "/".join(p for p in parts[index:] if p not in ("", "."))
             return current + rest if current in ("", "/") else current + "/" + rest
@@ -208,8 +220,18 @@ def _resolved(args, positions):
     return tuple(args) if changed else None
 
 
+def _positional(args, kwargs, names):
+    """The arguments with the paths given by name moved to their positions."""
+    for name in names[len(args) :]:
+        if name not in kwargs:
+            break
+        args = (*args, kwargs.pop(name))
+    return args
+
+
 def _read_wrapper(original, positions):
     def wrapper(*args, **kwargs):
+        args = _positional(args, kwargs, ("path",))
         if kwargs.get("dir_fd") is not None:
             return original(*args, **kwargs)
         args = _backslashes(args, positions)
@@ -226,8 +248,9 @@ def _read_wrapper(original, positions):
     return wrapper
 
 
-def _create_wrapper(original, positions):
+def _create_wrapper(original, positions, names=("path",)):
     def wrapper(*args, **kwargs):
+        args = _positional(args, kwargs, names)
         if (
             kwargs.get("dir_fd") is not None
             or kwargs.get("src_dir_fd") is not None
@@ -257,6 +280,12 @@ def _chmod_wrapper(original):
             if text is not None:
                 text = text.replace("\\", "/")
                 target = text if _lexists(text) else resolve(text)
+            if (
+                not isinstance(target, int)
+                and not kwargs.get("follow_symlinks", False)
+                and stat.S_ISLNK(_ORIGINALS["lstat"](target).st_mode)
+            ):
+                return None
             current = stat.S_IMODE(_ORIGINALS["stat"](target).st_mode)
             if mode & stat.S_IWRITE:
                 mode = current | stat.S_IWUSR
@@ -321,6 +350,33 @@ def _glob_wrapper(original):
     return wrapper
 
 
+def _start_wrapper(original):
+    def start(self):
+        if from_windows_plugin():
+            setattr(self, _STARTED_BY_PLUGIN, True)
+        return original(self)
+
+    return start
+
+
+def _log_wrapper(original):
+    def log(message, *args):
+        if isinstance(message, str):
+            message = message.encode("ascii", "backslashreplace").decode("ascii")
+        return original(message, *args)
+
+    return log
+
+
+def _install_qt():
+    try:
+        from PyQt6 import QtCore
+    except ImportError:
+        return
+    for name in ("qDebug", "qInfo", "qWarning", "qCritical", "qFatal"):
+        setattr(QtCore, name, _log_wrapper(getattr(QtCore, name)))
+
+
 def _replace_os(name, wrapper):
     original = getattr(os, name)
     _ORIGINALS[name] = original
@@ -347,7 +403,8 @@ def install():
         if hasattr(os, name):
             _replace_os(name, _read_wrapper(getattr(os, name), positions))
     for name, positions in _CREATE.items():
-        _replace_os(name, _create_wrapper(getattr(os, name), positions))
+        names = _NAMES.get(name, ("path",))
+        _replace_os(name, _create_wrapper(getattr(os, name), positions, names))
     _replace_os("chmod", _chmod_wrapper(os.chmod))
     _replace_os("access", _access_wrapper(os.access))
     _replace_os("open", _os_open_wrapper(os.open))
@@ -361,3 +418,6 @@ def install():
     _ORIGINALS["glob.iglob"] = glob.iglob
     glob.glob = _glob_wrapper(glob.glob)
     glob.iglob = _glob_wrapper(glob.iglob)
+
+    threading.Thread.start = _start_wrapper(threading.Thread.start)
+    _install_qt()
