@@ -13,8 +13,10 @@
 #ifndef _WIN32
 #include "linux/appimage_linux.h"
 #include "linux/displaycheck_linux.h"
+#include "linux/privatetemp_linux.h"
 #include "linux/selfupdate_linux.h"
 #include <QProcessEnvironment>
+#include <optional>
 #endif
 
 using namespace MOBase;
@@ -36,6 +38,9 @@ int main(int argc, char* argv[])
   // that the application is gone (virtual file system unmounted, single-instance lock
   // released); only returns if that fails
   std::cout.flush();
+  // execv() does not run the atexit handlers: the private directory goes first (the
+  // process exits anyway if execv() fails)
+  privatetemp::remove();
   selfupdate::runPendingReexec();
 #endif
 
@@ -101,7 +106,19 @@ int run(int argc, char* argv[])
   }
 
   // check if there's another process running
+#ifdef _WIN32
   MOMultiProcess multiProcess(cl.multiple());
+#else
+  // it throws when the shared memory can't be used, for example if it is of root
+  std::optional<MOMultiProcess> multiProcessStorage;
+  try {
+    multiProcessStorage.emplace(cl.multiple());
+  } catch (const std::exception& e) {
+    reportError(e.what());
+    return 1;
+  }
+  MOMultiProcess& multiProcess = *multiProcessStorage;
+#endif
 
   if (multiProcess.ephemeral()) {
     // this is not the primary process
@@ -118,6 +135,12 @@ int run(int argc, char* argv[])
 
     return 1;
   }
+
+#ifndef _WIN32
+  // the private directory where the archives are extracted for the installers; only
+  // the primary process installs mods, a second one (an nxm link) only forwards
+  privatetemp::install();
+#endif
 
   // check if the command line wants to run something right now
   if (auto r = cl.runPostMultiProcess(multiProcess)) {

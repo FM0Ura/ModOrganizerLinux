@@ -24,6 +24,7 @@ along with Mod Organizer.  If not, see <http://www.gnu.org/licenses/>.
 #include "mainwindow.h"
 #include "messagedialog.h"
 #include "modlists/importreview.h"
+#include "modllink.h"
 #include "multiprocess.h"
 #include "nexusinterface.h"
 #include "nxmaccessmanager.h"
@@ -40,10 +41,10 @@ along with Mod Organizer.  If not, see <http://www.gnu.org/licenses/>.
 #include <QPainter>
 #include <QProxyStyle>
 #include <QSslSocket>
-#include <QTimer>
 #include <QStringList>
 #include <QStyleFactory>
 #include <QStyleOption>
+#include <QTimer>
 #include <iplugingame.h>
 #include <log.h>
 #include <report.h>
@@ -435,6 +436,12 @@ void MOApplication::externalMessage(const QString& message)
     } else {
       MessageDialog::showMessage(tr("Download started"), qApp->activeWindow(), false);
       m_core->downloadRequestedNXM(message);
+    }
+  } else if (ModlLink::isModlLink(message)) {
+    if (m_core == nullptr) {
+      reportError(tr("You need to select an instance before trying to download mods."));
+    } else {
+      m_core->downloadRequestedMODL(message);
     }
   } else if (modlists::isMo2ListPath(message) && QFileInfo(message).isFile()) {
     // a .mo2list opened from the file manager

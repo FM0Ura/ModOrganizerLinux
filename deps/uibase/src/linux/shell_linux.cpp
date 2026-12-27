@@ -6,7 +6,8 @@
 //   in the Windows documentation is errno),
 // - there are no confirmation dialogs: existing files are overwritten, as if the user
 //   had answered "Yes to all" (dialog parameters are ignored),
-// - wildcards (* and ?) are supported in the last component of source paths,
+// - wildcards (* and ?) are supported in the last component of source paths, unless a
+//   file has exactly that name (they are valid characters in names here),
 // - a destination that is an existing directory receives the sources (like cp/mv), a
 //   single destination for several sources or a wildcard is created as a directory,
 // - moves are rename(2), with a recursive copy and delete across file systems,
@@ -20,6 +21,7 @@
 #include <QDesktopServices>
 #include <QGuiApplication>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 
 #include <cerrno>
@@ -35,6 +37,9 @@ namespace MOBase
 
 namespace
 {
+
+  // the custom browser command, see SetUrlHandler(); empty: the system handler
+  QString g_urlHandler;
 
   fs::path toPath(const QString& path)
   {
@@ -87,7 +92,9 @@ namespace
     *hadWildcard = false;
 
     for (const QString& source : sources) {
-      if (!hasWildcard(source)) {
+      // never expanded when it is the name of a file: deleting the mod "Mod *" must not
+      // delete "Mod A"
+      if (!hasWildcard(source) || pathExists(toPath(source))) {
         expanded.append(QFileInfo(source).absoluteFilePath());
         continue;
       }
@@ -267,6 +274,86 @@ namespace
     return shell::Result::makeSuccess();
   }
 
+  // whether the host of the distrobox `hostExec` belongs to has `program`
+  bool hostHasProgram(const QString& hostExec, const QString& program)
+  {
+    QProcess p;
+    p.start(hostExec, {"sh", "-c", "command -v -- \"$1\" >/dev/null", "sh", program});
+    return p.waitForFinished(5000) && p.exitStatus() == QProcess::NormalExit &&
+           p.exitCode() == 0;
+  }
+
+  // runs the custom browser command `format`; like on Windows, %1 is the url, %% is %,
+  // a command without %1 runs without the url and there is no fallback to the system
+  // handler
+  //
+  // the command is split before the url replaces %1 and there is no shell, so whatever
+  // is in the url stays in its argument
+  shell::Result openCustomUrl(const QString& format, const QUrl& url)
+  {
+    const auto invalid = [&](int e) {
+      log::error("failed to run '{}': {}", format,
+                 formatSystemMessage(static_cast<DWORD>(e)));
+      log::error(
+          "{}",
+          QObject::tr("You have an invalid custom browser command in the settings."));
+      return shell::Result::makeFailure(static_cast<DWORD>(e));
+    };
+
+    log::debug("custom url handler: '{}'", format);
+
+    const QString encoded = url.toString(QUrl::FullyEncoded);
+    if (encoded.startsWith('-')) {
+      // not a url, the browser would take it for an option
+      log::error("refusing to open '{}' with the custom browser", encoded);
+      return shell::Result::makeFailure(EINVAL);
+    }
+
+    QStringList arguments = QProcess::splitCommand(format);
+    if (arguments.isEmpty()) {
+      return invalid(EINVAL);
+    }
+
+    // as it is: the url is never the program
+    QString program = arguments.takeFirst();
+
+    // in one pass, the url may have a %1 too
+    static const QRegularExpression placeholder("%[1%]");
+    for (QString& argument : arguments) {
+      QString replaced;
+      qsizetype last = 0;
+      for (const auto& match : placeholder.globalMatch(argument)) {
+        replaced += QStringView(argument).sliced(last, match.capturedStart() - last);
+        replaced += match.capturedView() == u"%1" ? encoded : QStringLiteral("%");
+        last = match.capturedEnd();
+      }
+      argument = replaced + QStringView(argument).sliced(last);
+    }
+
+    // browsers are on the host of a distrobox, whose xdg-open runs there too
+    const QString hostExec =
+        qEnvironmentVariableIsEmpty("CONTAINER_ID")
+            ? QString()
+            : QStandardPaths::findExecutable("distrobox-host-exec");
+    if (!hostExec.isEmpty() && QFileInfo(program).fileName() != "distrobox-host-exec") {
+      if (!hostHasProgram(hostExec, program)) {
+        return invalid(ENOENT);
+      }
+      arguments.prepend(program);
+      program = hostExec;
+    }
+
+    log::debug("running '{}' with '{}'", program, arguments.join("' '"));
+
+    if (!QProcess::startDetached(program, arguments)) {
+      const bool found = QFileInfo::exists(program) ||
+                         !QStandardPaths::findExecutable(program).isEmpty();
+      return invalid(found ? EACCES : ENOENT);
+    }
+
+    return shell::Result::makeSuccess();
+  }
+
 }  // namespace
 
 bool shellCopy(const QStringList& sourceNames, const QStringList& destinationNames,
@@ -365,7 +452,7 @@ namespace shell
   Result Open(const QUrl& url)
   {
     log::debug("opening url '{}'", url.toString());
-    return openUrl(url);
+    return g_urlHandler.isEmpty() ? openUrl(url) : openCustomUrl(g_urlHandler, url);
   }
 
   Result Execute(const QString& program, const QString& params)
@@ -393,11 +480,7 @@ namespace shell
 
   void SetUrlHandler(const QString& cmd)
   {
-    if (!cmd.isEmpty()) {
-      log::warn("custom browser commands are not supported on Linux yet, links are "
-                "opened with the system handler (ignoring '{}')",
-                cmd);
-    }
+    g_urlHandler = cmd;
   }
 
   Result Delete(const QFileInfo& path)

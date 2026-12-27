@@ -3,6 +3,8 @@
 
 #include <log.h>
 
+#include <mutex>
+
 namespace MOBase
 {
 class ExpanderWidget;
@@ -38,6 +40,16 @@ struct ValueConverter<QStringList>
   static QString convert(const QStringList& t) { return t.join(", "); }
 };
 
+// held by every function and scoped class below while it uses a QSettings
+//
+// QSettings is not thread-safe, but some settings are read outside of the main thread
+// (the directory refresher, the check for problems): a value() while the main thread is
+// in beginGroup() or in an array gets the wrong key and corrupts the heap, because Qt
+// builds the key from the group prefix that is changing; it is recursive because the
+// values of a group or array are read while it is open
+//
+std::recursive_mutex& settingsMutex();
+
 bool shouldLogSetting(const QString& displayName);
 
 template <class T>
@@ -65,6 +77,8 @@ template <class T>
 void setImpl(QSettings& settings, const QString& displayName, const QString& section,
              const QString& key, const T& value)
 {
+  std::scoped_lock lock(settingsMutex());
+
   const auto current = getOptional<T>(settings, section, key);
 
   if (current && *current == value) {
@@ -90,6 +104,8 @@ template <class T>
 std::optional<T> getOptional(const QSettings& settings, const QString& section,
                              const QString& key, std::optional<T> def = {})
 {
+  std::scoped_lock lock(settingsMutex());
+
   if (settings.contains(settingName(section, key))) {
     const auto v = settings.value(settingName(section, key));
 
@@ -163,6 +179,7 @@ public:
   }
 
 private:
+  std::unique_lock<std::recursive_mutex> m_lock;
   QSettings& m_settings;
   QString m_name;
 };
@@ -201,6 +218,7 @@ public:
   QStringList keys() const;
 
 private:
+  std::unique_lock<std::recursive_mutex> m_lock;
   QSettings& m_settings;
   int m_count;
 };
@@ -227,6 +245,7 @@ public:
   }
 
 private:
+  std::unique_lock<std::recursive_mutex> m_lock;
   QSettings& m_settings;
   QString m_section;
   int m_i;
