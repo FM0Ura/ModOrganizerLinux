@@ -494,3 +494,169 @@ fn kept_page_cache_stays_coherent() {
     assert_eq!(fs::read_to_string(&copy).unwrap(), "EEEE");
     s.unmount().unwrap();
 }
+
+/// Undoes a mount the test itself made.
+fn fusermount(path: &Path) {
+    let out = std::process::Command::new("fusermount3")
+        .arg("-u")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// As root the mount source cannot name its owner (see `state::mount_source`).
+fn owner_is_known() -> bool {
+    let known = !rustix::process::geteuid().is_root();
+    if !known {
+        eprintln!("skipped: running as root");
+    }
+    known
+}
+
+struct Empty;
+impl fuser::Filesystem for Empty {}
+
+/// A mount of "another helper", unmounted on drop.
+fn foreign_mount(path: &Path) -> fuser::BackgroundSession {
+    let mut config = fuser::Config::default();
+    config.mount_options = vec![
+        fuser::MountOption::FSName("mo2-vfs".to_string()),
+        fuser::MountOption::Subtype("mo2-vfs".to_string()),
+    ];
+    fuser::spawn_mount(Empty, path, &config).expect("foreign mount")
+}
+
+fn mounts_on(path: &Path) -> usize {
+    state::mounted_mo2_vfs()
+        .iter()
+        .filter(|m| *m == path)
+        .count()
+}
+
+fn dead_pid() -> u32 {
+    let mut dead = std::process::Command::new("true").spawn().unwrap();
+    dead.wait().unwrap();
+    dead.id()
+}
+
+#[test]
+fn unmount_leaves_a_mount_that_replaced_ours() {
+    if !require_fuse() || !owner_is_known() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let s = e.mount(&rock_maps(&e, true));
+    fusermount(&data);
+    let other = foreign_mount(&data);
+    let r = s.unmount();
+    let left = mounts_on(&data);
+    drop(other);
+    r.expect("nothing of ours is left to unmount");
+    assert_eq!(left, 1, "the mount of the other helper was taken down");
+    assert_eq!(mounts_on(&data), 0);
+}
+
+/// `Session::unmount` while a program sits in the mount (lazy), then `again` mounts the path
+/// and the program ends, which ends the first filesystem: the new mount must stay.
+fn lazy_unmount_then<T>(e: &Env, again: impl FnOnce() -> T) {
+    let data = e.p("Data");
+    let s = e.mount(&rock_maps(e, true));
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(&data)
+        .spawn()
+        .unwrap();
+    let r = s.unmount();
+    let newer = again();
+    let _ = child.kill();
+    let _ = child.wait();
+    std::thread::sleep(Duration::from_secs(2));
+    let left = mounts_on(&data);
+    drop(newer);
+    r.expect("unmount");
+    assert_eq!(left, 1, "the newer mount was taken down");
+}
+
+#[test]
+fn late_end_of_a_lazy_unmount_leaves_the_mount_of_another_helper() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    lazy_unmount_then(&e, || foreign_mount(&e.p("Data")));
+}
+
+#[test]
+fn late_end_of_a_lazy_unmount_leaves_the_next_mount_of_the_process() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    lazy_unmount_then(&e, || e.mount(&rock_maps(&e, true)));
+}
+
+#[test]
+fn cleanup_leaves_a_mount_that_replaced_the_one_of_the_dead_process() {
+    if !require_fuse() || !owner_is_known() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let pid = dead_pid();
+    StateFile::write_in(&e.state, pid, std::slice::from_ref(&data)).unwrap();
+    let other = foreign_mount(&data);
+    let results = state::cleanup_stale_in(&e.state);
+    let left = mounts_on(&data);
+    drop(other);
+    assert_eq!(results, vec![(data, Ok(()))]);
+    assert_eq!(left, 1, "the mount of the other helper was taken down");
+    assert!(!e.state.join(format!("state-{pid}.json")).exists());
+}
+
+#[test]
+fn state_file_without_the_owner_is_cleaned_by_path() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let other = foreign_mount(&data);
+    let pid = dead_pid();
+    fs::create_dir_all(&e.state).unwrap();
+    let file = e.state.join(format!("state-{pid}.json"));
+    fs::write(
+        &file,
+        serde_json::json!({"pid": pid, "roots": [data]}).to_string(),
+    )
+    .unwrap();
+    let results = state::cleanup_stale_in(&e.state);
+    let left = mounts_on(&data);
+    drop(other);
+    assert_eq!(results, vec![(data, Ok(()))]);
+    assert_eq!(left, 0);
+    assert!(!file.exists());
+}
+
+#[test]
+fn reused_pid_does_not_keep_a_dead_mount() {
+    if !require_fuse() {
+        return;
+    }
+    let e = rock_env();
+    let data = e.p("Data");
+    let s = e.mount(&rock_maps(&e, true));
+    let file = e.state.join(format!("state-{}.json", std::process::id()));
+    // the process that wrote the file is this one: alive
+    assert!(state::cleanup_stale_in(&e.state).is_empty());
+    // the same pid, but the process that had it started at another time
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    v["start_time"] = serde_json::json!(1);
+    fs::write(&file, v.to_string()).unwrap();
+    let results = state::cleanup_stale_in(&e.state);
+    let left = mounts_on(&data);
+    drop(s);
+    assert_eq!(results, vec![(data, Ok(()))]);
+    assert_eq!(left, 0);
+}
