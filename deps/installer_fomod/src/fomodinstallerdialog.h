@@ -203,6 +203,13 @@ private:
 
 Q_DECLARE_METATYPE(FileDescriptor*)
 
+// the directory the core extracted the files of the installer into: `extracted` are
+// the paths that IInstallationManager::extractFiles() returned for the files whose
+// paths in the archive are `inArchive` (same order); the core does not use
+// QDir::tempPath() on Linux (a private directory), so the dialog must not assume it.
+// QDir::tempPath() when it cannot be derived
+QString fomodExtractionRoot(const QStringList& extracted, const QStringList& inArchive);
+
 class FomodInstallerDialog : public QDialog, public IConditionTester
 {
   Q_OBJECT
@@ -261,6 +268,10 @@ public:
    *     Call it before initData().
    */
   void setInteractive(bool interactive) { m_Interactive = interactive; }
+
+  // where the archive was extracted (fomodExtractionRoot()); QDir::tempPath() by
+  // default
+  void setExtractionRoot(const QString& root) { m_ExtractionRoot = root; }
 
   /**
    * @return the choices of the pages shown so far, in the order they were shown, in
@@ -483,6 +494,7 @@ private:
   int m_ModID;
 
   QString m_FomodPath;
+  QString m_ExtractionRoot;
   bool m_Manual;
 
   FileDescriptorList m_RequiredFiles;
