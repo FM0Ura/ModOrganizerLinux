@@ -204,6 +204,12 @@ impl Tree {
         self.hide(fold_path(vpath), layers.places.clone());
     }
 
+    /// Hides the layers above `layer`, which has the entry shown at `vpath`, there on
+    /// rebuilds.
+    pub fn whiteout_above(&mut self, vpath: &Path, layers: &Layers, layer: LayerId) {
+        self.hide(fold_path(vpath), layers.above(layer));
+    }
+
     /// Hides `places`, and those already hidden there, at `key` on rebuilds.
     fn hide(&mut self, key: Key, places: Arc<Places>) {
         if key.0.is_empty() || places.is_empty() {
@@ -450,8 +456,8 @@ impl Tree {
     }
 
     /// Adds `node` as a child of `parent`, replacing a child with the same folded name
-    /// (the replaced node keeps its id). Clears the path whiteout on the resulting path.
-    pub fn insert(&mut self, parent: NodeId, mut node: Node) -> NodeId {
+    /// (the replaced node keeps its id). Clears the whiteouts on the resulting path.
+    pub fn insert(&mut self, parent: NodeId, mut node: Node, layers: &Layers) -> NodeId {
         let key = fold(&node.name);
         node.parent = parent;
         let id = match self.nodes[parent].children.get(&key) {
@@ -466,7 +472,7 @@ impl Tree {
                 id
             }
         };
-        self.unmask_subtree(id);
+        self.unmask_subtree(id, layers);
         id
     }
 
@@ -483,8 +489,8 @@ impl Tree {
     }
 
     /// Moves `id` (keeping its id and subtree) under `new_parent` as `new_name`. A node that
-    /// already has that name there is detached. Clears path whiteouts on the moved paths.
-    pub fn move_node(&mut self, id: NodeId, new_parent: NodeId, new_name: &OsStr) {
+    /// already has that name there is detached. Clears the whiteouts on the moved paths.
+    pub fn move_node(&mut self, id: NodeId, new_parent: NodeId, new_name: &OsStr, layers: &Layers) {
         if id == 0 {
             return;
         }
@@ -495,16 +501,26 @@ impl Tree {
         node.name = new_name.to_os_string();
         node.parent = new_parent;
         self.nodes[new_parent].children.insert(key, id);
-        self.unmask_subtree(id);
+        self.unmask_subtree(id, layers);
     }
 
-    fn unmask_subtree(&mut self, id: NodeId) {
-        if self.whiteouts.paths.is_empty() {
+    /// Clears the path whiteouts of `id` and its descendants, and those of the layer they
+    /// are in now: a rename may have hidden an earlier entry it had there.
+    fn unmask_subtree(&mut self, id: NodeId, layers: &Layers) {
+        if self.whiteouts.paths.is_empty() && self.whiteouts.origins.is_empty() {
             return;
         }
+        let layer = layers.list.get(self.nodes[id].origin.layer);
+        let place = layer.map(Layer::place);
         let mut todo = vec![(id, self.path_of(id))];
         while let Some((n, path)) = todo.pop() {
-            self.whiteouts.paths.remove(&fold_path(&path));
+            let key = fold_path(&path);
+            self.whiteouts.paths.remove(&key);
+            if let Some(place) = &place
+                && !self.whiteouts.origins.is_empty()
+            {
+                self.whiteouts.origins.remove(&(place.clone(), key));
+            }
             for &c in self.nodes[n].children.values() {
                 todo.push((c, path.join(&self.nodes[c].name)));
             }

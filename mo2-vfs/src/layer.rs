@@ -74,15 +74,22 @@ impl Layer {
     }
 }
 
+/// The layers of a set of places, relative to one of them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Subset {
+    Below,
+    Above,
+    Others,
+}
+
 pub struct Layers {
     /// `list[0]` is the original layer; mapping layers follow in increasing priority.
     pub list: Vec<Layer>,
     /// The place of every layer, shared by the names hidden while these are mounted.
     pub places: Arc<Places>,
-    /// Subsets of `places` already handed out, by layer and by whether they are the layers
-    /// below it or all the others. Whiteouts share them: a set per hidden name would cost
+    /// Subsets of `places` already handed out. Whiteouts share them: a set per hidden name would cost
     /// hundreds of kilobytes each with thousands of mods.
-    subsets: Mutex<HashMap<(LayerId, bool), Arc<Places>>>,
+    subsets: Mutex<HashMap<(LayerId, Subset), Arc<Places>>>,
     /// True when the mountpoint did not exist and was created.
     pub created_mountpoint: bool,
 }
@@ -90,18 +97,27 @@ pub struct Layers {
 impl Layers {
     /// The places of the layers with a lower priority than `layer`.
     pub fn below(&self, layer: LayerId) -> Arc<Places> {
-        self.subset(layer, true)
+        self.subset(layer, Subset::Below)
+    }
+
+    /// The places of the layers with a higher priority than `layer`.
+    pub fn above(&self, layer: LayerId) -> Arc<Places> {
+        self.subset(layer, Subset::Above)
     }
 
     /// The places of every layer but `layer`.
     pub fn others(&self, layer: LayerId) -> Arc<Places> {
-        self.subset(layer, false)
+        self.subset(layer, Subset::Others)
     }
 
-    fn subset(&self, layer: LayerId, below: bool) -> Arc<Places> {
+    fn subset(&self, layer: LayerId, which: Subset) -> Arc<Places> {
         let mut subsets = self.subsets.lock();
-        let set = subsets.entry((layer, below)).or_insert_with(|| {
-            let keep = |l: &&Layer| l.id < layer || (!below && l.id != layer);
+        let set = subsets.entry((layer, which)).or_insert_with(|| {
+            let keep = |l: &&Layer| match which {
+                Subset::Below => l.id < layer,
+                Subset::Above => l.id > layer,
+                Subset::Others => l.id != layer,
+            };
             Arc::new(self.list.iter().filter(keep).map(Layer::place).collect())
         });
         set.clone()
