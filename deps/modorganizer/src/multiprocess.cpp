@@ -5,10 +5,24 @@
 #include <log.h>
 #include <report.h>
 
+#ifndef _WIN32
+#include "linux/instancefiles_linux.h"
+#include <unistd.h>
+#endif
+
 static const char s_Key[]  = "mo-43d1a3ad-eeb0-4818-97c9-eda5216c29b5";
 static const int s_Timeout = 5000;
 
 using MOBase::reportError;
+
+#ifndef _WIN32
+// what to tell the user when files left by another user, such as root, are the likely
+// cause of a failure; empty if there are none
+static QString foreignFilesMessage()
+{
+  return instancefiles::foreignFilesMessage(instancefiles::paths(s_Key), ::geteuid());
+}
+#endif
 
 MOMultiProcess::MOMultiProcess(bool allowMultiple, QObject* parent)
     : QObject(parent), m_Ephemeral(false), m_OwnsSM(false)
@@ -44,6 +58,12 @@ MOMultiProcess::MOMultiProcess(bool allowMultiple, QObject* parent)
 
     if ((m_SharedMem.error() != QSharedMemory::NoError) &&
         (m_SharedMem.error() != QSharedMemory::AlreadyExists)) {
+#ifndef _WIN32
+      if (const auto why = foreignFilesMessage(); !why.isEmpty()) {
+        MOBase::log::error("SHM error: {}", m_SharedMem.errorString());
+        throw MOBase::MyException(why);
+      }
+#endif
       throw MOBase::MyException(tr("SHM error: %1").arg(m_SharedMem.errorString()));
     }
   } else {
@@ -58,7 +78,13 @@ MOMultiProcess::MOMultiProcess(bool allowMultiple, QObject* parent)
 #ifndef _WIN32
     QLocalServer::removeServer(s_Key);  // socket file left by a crashed primary
 #endif
-    m_Server.listen(s_Key);
+    if (!m_Server.listen(s_Key)) {
+#ifndef _WIN32
+      // not fatal, but links and shortcuts opened from now on don't reach this process
+      MOBase::log::error("cannot listen for other processes: {}\n{}",
+                         m_Server.errorString(), foreignFilesMessage());
+#endif
+    }
   }
 }
 
@@ -82,6 +108,14 @@ void MOMultiProcess::sendMessage(const QString& message)
   }
 
   if (!connected) {
+#ifndef _WIN32
+    if (const auto why = foreignFilesMessage(); !why.isEmpty()) {
+      MOBase::log::error("failed to connect to running process: {}",
+                         socket.errorString());
+      reportError(why);
+      return;
+    }
+#endif
     reportError(
         tr("failed to connect to running process: %1").arg(socket.errorString()));
     return;

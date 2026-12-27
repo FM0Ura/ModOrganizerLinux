@@ -3,14 +3,14 @@
 //
 // The rules:
 // - section and key names are matched case-insensitively, after trimming whitespace,
-//   the first section or key of a name wins (keys of a repeated section are added to
-//   the first one),
+//   the first section or key of a name wins: the keys of a repeated section are not
+//   read, but its name is listed once per occurrence,
 // - values are trimmed, a pair of quotes ("" or '') around a value is removed,
 // - lines starting with ';' are comments ('#' is not one, as on Windows),
 // - a line without '=' in a section is a key with an empty value,
 // - keys before the first section are ignored,
-// - files are UTF-8 (with or without a BOM), UTF-16LE with a BOM, or Latin-1 when they
-//   are not valid UTF-8; CRLF and LF line ends.
+// - files are UTF-8 (with or without a BOM), UTF-16LE with a BOM, or Windows-1252
+//   when they are not valid UTF-8; CRLF and LF line ends.
 
 #ifndef UIBASE_LINUX_INIFILE_H
 #define UIBASE_LINUX_INIFILE_H

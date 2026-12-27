@@ -191,6 +191,8 @@ else()
 		FOLDER src/linux
 		PRIVATE
 		linux/errorcodes_linux.cpp
+		linux/iniencoding_linux.cpp
+		linux/iniencoding_linux.h
 		linux/inifile_linux.cpp
 		linux/peversion_linux.cpp
 		linux/peversion_linux.h

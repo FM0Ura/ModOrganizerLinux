@@ -4,6 +4,12 @@
 
 using namespace MOBase;
 
+std::recursive_mutex& settingsMutex()
+{
+  static std::recursive_mutex m;
+  return m;
+}
+
 bool shouldLogSetting(const QString& displayName)
 {
   // don't log Geometry/ and Widgets/, too noisy and not very useful
@@ -45,6 +51,8 @@ QString settingName(const QString& section, const QString& key)
 void removeImpl(QSettings& settings, const QString& displayName, const QString& section,
                 const QString& key)
 {
+  std::scoped_lock lock(settingsMutex());
+
   if (key.isEmpty()) {
     if (!settings.childGroups().contains(section, Qt::CaseInsensitive)) {
       // not there
@@ -72,7 +80,7 @@ void removeSection(QSettings& settings, const QString& section)
 }
 
 ScopedGroup::ScopedGroup(QSettings& s, const QString& name)
-    : m_settings(s), m_name(name)
+    : m_lock(settingsMutex()), m_settings(s), m_name(name)
 {
   m_settings.beginGroup(m_name);
 }
@@ -93,7 +101,7 @@ QStringList ScopedGroup::keys() const
 }
 
 ScopedReadArray::ScopedReadArray(QSettings& s, const QString& section)
-    : m_settings(s), m_count(0)
+    : m_lock(settingsMutex()), m_settings(s), m_count(0)
 {
   m_count = m_settings.beginReadArray(section);
 }
@@ -115,7 +123,7 @@ QStringList ScopedReadArray::keys() const
 
 ScopedWriteArray::ScopedWriteArray(QSettings& s, const QString& section,
                                    std::size_t size)
-    : m_settings(s), m_section(section), m_i(0)
+    : m_lock(settingsMutex()), m_settings(s), m_section(section), m_i(0)
 {
   m_settings.beginWriteArray(section, size == NoSize ? -1 : static_cast<int>(size));
 }
