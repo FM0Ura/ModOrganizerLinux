@@ -159,7 +159,7 @@ QString missingDisplayMessage(const QStringList& args, const QProcessEnvironment
   if (p.isEmpty()) {
     useWayland = env.contains("WAYLAND_DISPLAY") || env.contains("WAYLAND_SOCKET") ||
                  env.value("XDG_SESSION_TYPE") == "wayland";
-    useX11     = true;
+    useX11 = true;
   } else {
     for (const auto& name : p.split(';', Qt::SkipEmptyParts)) {
       if (name.startsWith("wayland", Qt::CaseInsensitive)) {
