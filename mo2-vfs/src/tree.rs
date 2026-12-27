@@ -1,8 +1,9 @@
 //! Merged virtual tree built from the layers.
 
-use crate::layer::{Layer, LayerId, Layers, Place, Skip};
+use crate::layer::{Layer, LayerId, Layers, Place, Places, Skip};
 use crate::name::{Key, fold, fold_into, fold_path};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawDir, Stat, openat, statat};
+use rustix::io::Errno;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -50,7 +51,7 @@ pub const TMP_PREFIX: &str = ".mo2-vfs-tmp-";
 pub struct Whiteouts {
     /// Hide, at this (folded) virtual path, the layers that were mounted when it was hidden
     /// (their `place`): a mod that a later update brings is shown.
-    pub paths: BTreeMap<Key, Arc<BTreeSet<Place>>>,
+    pub paths: BTreeMap<Key, Arc<Places>>,
     /// Hide one layer's entry at a path: (`place` of the layer, folded virtual path).
     pub origins: BTreeSet<(Place, Key)>,
 }
@@ -58,11 +59,8 @@ pub struct Whiteouts {
 impl Whiteouts {
     /// The hidden paths whose set of layers matches. The set is shared by the paths hidden
     /// between two updates, so it is only tested when it changes.
-    fn select_paths(
-        &self,
-        matches: impl Fn(&BTreeSet<Place>) -> bool,
-    ) -> impl Iterator<Item = &Key> {
-        let mut last: Option<(&Arc<BTreeSet<Place>>, bool)> = None;
+    fn select_paths(&self, matches: impl Fn(&Places) -> bool) -> impl Iterator<Item = &Key> {
+        let mut last: Option<(&Arc<Places>, bool)> = None;
         self.paths.iter().filter_map(move |(key, sources)| {
             let ok = match last {
                 Some((s, ok)) if Arc::ptr_eq(s, sources) => ok,
@@ -72,6 +70,14 @@ impl Whiteouts {
             ok.then_some(key)
         })
     }
+}
+
+/// A path that `Tree::sync_real` changed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub key: Key,
+    /// The spellings it was and is shown with.
+    pub names: Vec<OsString>,
 }
 
 pub struct Tree {
@@ -173,17 +179,233 @@ impl Tree {
     /// Hides `layers`, and those already hidden there, at `vpath` on rebuilds. Does not touch
     /// the nodes.
     pub fn whiteout_path(&mut self, vpath: &Path, layers: &Layers) {
-        let key = fold_path(vpath);
-        if key.0.is_empty() {
+        self.hide(fold_path(vpath), layers.places.clone());
+    }
+
+    /// Hides `places`, and those already hidden there, at `key` on rebuilds.
+    fn hide(&mut self, key: Key, places: Arc<Places>) {
+        if key.0.is_empty() || places.is_empty() {
             return;
         }
-        let sources = match self.whiteouts.paths.get(&key) {
-            Some(old) if !old.is_subset(&layers.places) => {
-                Arc::new(old.union(&layers.places).cloned().collect())
-            }
-            _ => layers.places.clone(),
+        let places = match self.whiteouts.paths.get(&key) {
+            Some(old) if !old.is_subset(&places) => Arc::new(old.union(&places).cloned().collect()),
+            _ => places,
         };
-        self.whiteouts.paths.insert(key, sources);
+        self.whiteouts.paths.insert(key, places);
+    }
+
+    /// Stops hiding `layer` at `key` on rebuilds; the other layers stay hidden there.
+    fn unhide(&mut self, key: &Key, layers: &Layers, layer: LayerId) {
+        let Some(hidden) = self.whiteouts.paths.get_mut(key) else {
+            return;
+        };
+        if Arc::ptr_eq(hidden, &layers.places) {
+            *hidden = layers.others(layer);
+        } else {
+            let place = layers.list[layer].place();
+            if hidden.contains(&place) {
+                Arc::make_mut(hidden).remove(&place);
+            }
+        }
+    }
+
+    /// Applies a change of the real file or directory `real`, made through one path of the
+    /// VFS, to the other paths that lead to it (its source is mapped to more than one
+    /// destination, here or in another root). `gone`: it was deleted or moved away;
+    /// otherwise it was created or written. The disk has the last word: what does not match
+    /// it (a later change got here first) is ignored. Nothing is changed on the disk.
+    ///
+    /// - Gone: the name goes, and as after a deletion the layers below stay hidden there.
+    /// - Created: the name appears, unless a higher layer has it, even where it was deleted
+    ///   before.
+    ///
+    /// `except`: the layer the operation used, whose nodes are up to date.
+    pub fn sync_real(
+        &mut self,
+        layers: &Layers,
+        real: &Path,
+        gone: bool,
+        except: Option<LayerId>,
+    ) -> Vec<Changed> {
+        let mut out = Vec::new();
+        for layer in &layers.list {
+            if Some(layer.id) == except {
+                continue;
+            }
+            let Some(rel) = layer.rel_of(real) else {
+                continue;
+            };
+            let kind = match statat(&layer.dir, &rel, AtFlags::empty()) {
+                Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Directory => {
+                    Some(Kind::Dir)
+                }
+                Ok(_) => Some(Kind::File),
+                Err(Errno::NOENT | Errno::NOTDIR) => None,
+                Err(_) => continue,
+            };
+            match kind {
+                None if gone => {
+                    let vpath = match layer.file {
+                        Some(_) => layer.target.clone(),
+                        None => layer.target.join(&rel),
+                    };
+                    if let Some(id) = self.lookup(&vpath) {
+                        self.forget(id, layers, layer.id, &rel, &mut out);
+                    }
+                }
+                Some(kind) if !gone => self.graft(layers, layer, &rel, kind, &mut out),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Takes the entries of `layer` at or under `rel`, which no longer exist, out of `id`
+    /// and its descendants.
+    fn forget(
+        &mut self,
+        id: NodeId,
+        layers: &Layers,
+        layer: LayerId,
+        rel: &Path,
+        out: &mut Vec<Changed>,
+    ) {
+        let children: Vec<NodeId> = self.nodes[id].children.values().copied().collect();
+        for c in children {
+            self.forget(c, layers, layer, rel, out);
+        }
+        let key = fold_path(&self.path_of(id));
+        let lost = |o: &Origin| o.layer == layer && o.rel.starts_with(rel);
+        let node = &mut self.nodes[id];
+        let mut names = vec![node.name.clone()];
+        let had = node.dir_origins.len();
+        node.dir_origins.retain(|o| !lost(o));
+        let empty = match node.kind {
+            Kind::File if lost(&node.origin) => true,
+            Kind::Dir if node.dir_origins.len() < had => {
+                node.dir_origins.is_empty() && node.children.is_empty()
+            }
+            _ => return,
+        };
+        if empty {
+            self.remove(id);
+            // Not `layer` nor those above it: they have nothing there, and what they get
+            // later is new.
+            self.hide(key.clone(), layers.below(layer));
+        } else if lost(&node.origin) {
+            node.origin = match node.dir_origins.last() {
+                Some(o) => {
+                    if let Some(name) = o.rel.file_name() {
+                        node.name = name.to_os_string();
+                    }
+                    o.clone()
+                }
+                // Only mappings placed inside it are left (see `Builder::ensure_dir`).
+                None => Origin {
+                    layer,
+                    rel: PathBuf::from("."),
+                },
+            };
+            names.push(node.name.clone());
+        }
+        out.push(Changed { key, names });
+    }
+
+    /// Adds the entry `rel` of `layer`, just created on the disk, and the directories that
+    /// lead to it, as a rebuild would.
+    fn graft(
+        &mut self,
+        layers: &Layers,
+        layer: &Layer,
+        rel: &Path,
+        kind: Kind,
+        out: &mut Vec<Changed>,
+    ) {
+        let mut comps = target_components(layer);
+        let mut acc = PathBuf::new();
+        let names: Vec<OsString> = match layer.file {
+            Some(_) => comps.pop().into_iter().map(OsStr::to_os_string).collect(),
+            None => rel.iter().map(OsStr::to_os_string).collect(),
+        };
+        let Some(mut at) = self.lookup(&comps.iter().collect::<PathBuf>()) else {
+            return;
+        };
+        let place = layer.place();
+        for (i, name) in names.iter().enumerate() {
+            if self.nodes[at].kind != Kind::Dir {
+                return;
+            }
+            let last = i + 1 == names.len();
+            let kind = if last { kind } else { Kind::Dir };
+            acc.push(name);
+            let origin = Origin {
+                layer: layer.id,
+                rel: if layer.file.is_some() {
+                    rel.to_path_buf()
+                } else {
+                    acc.clone()
+                },
+            };
+            let key = fold_path(&self.path_of(at).join(name));
+            // Another file was renamed over this layer's one here.
+            let hidden = (place.clone(), key.clone());
+            if self.whiteouts.origins.contains(&hidden) {
+                return;
+            }
+            self.unhide(&key, layers, layer.id);
+            let folded = fold(name);
+            let Some(&id) = self.nodes[at].children.get(&folded) else {
+                let id = self.nodes.len();
+                self.nodes.push(Node {
+                    name: name.clone(),
+                    kind,
+                    parent: at,
+                    dir_origins: match kind {
+                        Kind::Dir => vec![origin.clone()],
+                        Kind::File => Vec::new(),
+                    },
+                    origin,
+                    children: BTreeMap::new(),
+                });
+                self.nodes[at].children.insert(folded, id);
+                out.push(Changed {
+                    key,
+                    names: vec![name.clone()],
+                });
+                at = id;
+                continue;
+            };
+            at = id;
+            let node = &mut self.nodes[id];
+            let merge = kind == Kind::Dir && node.kind == Kind::Dir;
+            if merge && node.dir_origins.iter().any(|o| o.layer == layer.id) {
+                continue;
+            }
+            let wins = layer.id >= node.origin.layer;
+            if !merge && !wins {
+                return;
+            }
+            let shown = node.name.clone();
+            if merge {
+                let pos = node.dir_origins.partition_point(|o| o.layer < layer.id);
+                node.dir_origins.insert(pos, origin.clone());
+            } else {
+                node.dir_origins = match kind {
+                    Kind::Dir => vec![origin.clone()],
+                    Kind::File => Vec::new(),
+                };
+                node.kind = kind;
+                node.children.clear();
+            }
+            if wins {
+                node.origin = origin;
+                node.name = name.clone();
+                out.push(Changed {
+                    key,
+                    names: vec![shown, name.clone()],
+                });
+            }
+        }
     }
 
     /// Hides the entry of `layer` at `vpath` on rebuilds.
@@ -421,12 +643,7 @@ fn target_components(layer: &Layer) -> Vec<&OsStr> {
 
 /// Reads one layer from the disk. Touches nothing shared, so layers can be scanned in
 /// parallel; the merge (`Builder::add_layer`) then happens in priority order.
-fn scan_layer(
-    layer: &Layer,
-    mounted: &BTreeSet<Place>,
-    skip: &Skip,
-    whiteouts: &Whiteouts,
-) -> Scan {
+fn scan_layer(layer: &Layer, mounted: &Places, skip: &Skip, whiteouts: &Whiteouts) -> Scan {
     let place = layer.place();
     // Folded virtual paths hidden for this layer.
     let hidden: HashSet<&[u8]> = whiteouts
@@ -1589,7 +1806,7 @@ mod tests {
     }
 
     fn whiteouts(
-        hidden: &Arc<BTreeSet<Place>>,
+        hidden: &Arc<Places>,
         paths: &[&str],
         origins: &[(PathBuf, &str, &str)],
     ) -> Whiteouts {

@@ -2,8 +2,9 @@
 
 use crate::mapping::RootSpec;
 use crate::name::{Key, fold, fold_path};
+use parking_lot::Mutex;
 use rustix::fs::{CWD, Mode, OFlags, openat};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::OwnedFd;
@@ -17,6 +18,7 @@ pub type LayerId = usize;
 /// What a layer is across updates: its `source` and its (folded) target. A source mapped to
 /// two destinations is two places.
 pub type Place = (PathBuf, Key);
+pub type Places = BTreeSet<Place>;
 
 pub struct Layer {
     pub id: LayerId,
@@ -43,15 +45,67 @@ impl Layer {
     pub fn place(&self) -> Place {
         (self.source.clone(), fold_path(&self.target))
     }
+
+    /// The real path of the entry `rel` of this layer.
+    pub fn real_path(&self, rel: &Path) -> PathBuf {
+        match self.file {
+            Some(_) => self.source.clone(),
+            None => self.source.join(rel),
+        }
+    }
+
+    /// Path relative to the layer fd of the entry this layer has for the real path `real`.
+    pub fn rel_of(&self, real: &Path) -> Option<PathBuf> {
+        // Asked of every layer for each change: the lengths rule out most of them.
+        let (bytes, source) = (real.as_os_str().as_bytes(), self.source.as_os_str());
+        let source = source.as_bytes();
+        let ends = matches!(bytes.get(source.len()), None | Some(b'/')) || source.ends_with(b"/");
+        if !ends || !bytes.starts_with(source) {
+            return None;
+        }
+        match &self.file {
+            Some(name) => (real == self.source).then(|| PathBuf::from(name)),
+            None => real
+                .strip_prefix(&self.source)
+                .ok()
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .map(Path::to_path_buf),
+        }
+    }
 }
 
 pub struct Layers {
     /// `list[0]` is the original layer; mapping layers follow in increasing priority.
     pub list: Vec<Layer>,
     /// The place of every layer, shared by the names hidden while these are mounted.
-    pub places: Arc<BTreeSet<Place>>,
+    pub places: Arc<Places>,
+    /// Subsets of `places` already handed out, by layer and by whether they are the layers
+    /// below it or all the others. Whiteouts share them: a set per hidden name would cost
+    /// hundreds of kilobytes each with thousands of mods.
+    subsets: Mutex<HashMap<(LayerId, bool), Arc<Places>>>,
     /// True when the mountpoint did not exist and was created.
     pub created_mountpoint: bool,
+}
+
+impl Layers {
+    /// The places of the layers with a lower priority than `layer`.
+    pub fn below(&self, layer: LayerId) -> Arc<Places> {
+        self.subset(layer, true)
+    }
+
+    /// The places of every layer but `layer`.
+    pub fn others(&self, layer: LayerId) -> Arc<Places> {
+        self.subset(layer, false)
+    }
+
+    fn subset(&self, layer: LayerId, below: bool) -> Arc<Places> {
+        let mut subsets = self.subsets.lock();
+        let set = subsets.entry((layer, below)).or_insert_with(|| {
+            let keep = |l: &&Layer| l.id < layer || (!below && l.id != layer);
+            Arc::new(self.list.iter().filter(keep).map(Layer::place).collect())
+        });
+        set.clone()
+    }
 }
 
 fn open_dir(path: &Path) -> io::Result<OwnedFd> {
@@ -142,6 +196,7 @@ pub fn layers_over(
     Ok(Layers {
         list,
         places,
+        subsets: Mutex::default(),
         created_mountpoint,
     })
 }

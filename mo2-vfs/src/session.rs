@@ -159,6 +159,11 @@ impl Session {
             let root = mount_root(spec, &skip, &options)?;
             session.roots.push(root);
         }
+        for root in &session.roots {
+            let others = session.roots.iter().filter(|r| !std::ptr::eq(*r, root));
+            let others = others.map(|r| Arc::downgrade(&r.shared)).collect();
+            let _ = root.shared.peers.set(others);
+        }
         let paths = session.roots();
         StateFile::write_in(state_dir, std::process::id(), &paths)
             .map_err(|e| SessionError::io("cannot write the state file in", state_dir, &e))?;

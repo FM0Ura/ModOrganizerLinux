@@ -1,10 +1,10 @@
 //! The `fuser::Filesystem` implementation: inode -> node -> real file.
 
 use crate::inodes::Inodes;
-use crate::layer::Layers;
+use crate::layer::{LayerId, Layers};
 use crate::name::{Key, fold, fold_path};
 use crate::ops;
-use crate::tree::{Kind, NodeId, Origin, Tree, Whiteouts};
+use crate::tree::{Changed, Kind, NodeId, Origin, Tree, Whiteouts};
 use fuser::{
     BackingId, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
     InitFlags, IoctlFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, RenameFlags, ReplyAttr,
@@ -20,9 +20,9 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
@@ -47,8 +47,9 @@ impl Default for VfsOptions {
 /// Lock order is always `tree`, then `inodes` (never the other way round, and never the tree
 /// write lock while holding `inodes`). `handles`/`io_modes` are leaf locks. The tree write
 /// lock is held only around the `ops::*` call and the inode bookkeeping that must be atomic
-/// with it, never during `pread`/`pwrite`/`fsync`. Kernel notifications are sent after the
-/// reply and with no lock held.
+/// with it, never during `pread`/`pwrite`/`fsync`. Kernel notifications are sent from
+/// their own thread, with no lock held.
+/// Two roots are never locked at once.
 pub struct VfsShared {
     pub tree: RwLock<Tree>,
     pub inodes: Mutex<Inodes>,
@@ -76,6 +77,51 @@ pub struct VfsShared {
     pub options: VfsOptions,
     /// Set by the session once mounted; used for cache invalidation.
     pub notifier: OnceLock<fuser::Notifier>,
+    /// The other roots of the session: a source may be mapped into more than one.
+    pub peers: OnceLock<Vec<Weak<VfsShared>>>,
+}
+
+/// The real files and directories an operation changed. The same file may be behind other
+/// paths, in this root or in another (see `Tree::sync_real`).
+#[derive(Default)]
+struct RealChange {
+    /// Deleted or moved away (if they still exist, nothing happened to them).
+    gone: Vec<PathBuf>,
+    /// Created, replaced or moved into place; a directory comes before its contents.
+    made: Vec<PathBuf>,
+    /// The layer of `made`.
+    layer: LayerId,
+}
+
+impl RealChange {
+    fn made(tree: &Tree, layers: &Layers, id: NodeId) -> RealChange {
+        let mut real = RealChange {
+            layer: tree.node(id).origin.layer,
+            ..RealChange::default()
+        };
+        real.add_made(tree, layers, id);
+        real
+    }
+
+    fn add_made(&mut self, tree: &Tree, layers: &Layers, id: NodeId) {
+        self.made.extend(real_paths(tree, layers, id));
+        for (child, _) in tree.children(id) {
+            self.add_made(tree, layers, child);
+        }
+    }
+}
+
+/// The real files or directories behind a node (more than one for a merged directory).
+fn real_paths(tree: &Tree, layers: &Layers, id: NodeId) -> Vec<PathBuf> {
+    let node = tree.node(id);
+    let origins = match node.kind {
+        Kind::File => std::slice::from_ref(&node.origin),
+        Kind::Dir => &node.dir_origins,
+    };
+    origins
+        .iter()
+        .filter_map(|o| Some(layers.list.get(o.layer)?.real_path(&o.rel)))
+        .collect()
 }
 
 impl VfsShared {
@@ -123,6 +169,96 @@ impl VfsShared {
         let old_tree = std::mem::replace(&mut *t, tree);
         let old_layers = std::mem::replace(&mut *self.layers.write(), layers);
         (old_tree, old_layers)
+    }
+
+    /// Applies `real` to the tree (locked by the caller).
+    fn sync(&self, tree: &mut Tree, real: &RealChange, own: bool) -> Vec<Changed> {
+        let layers = self.layers();
+        let mut out = Vec::new();
+        for path in &real.gone {
+            out.extend(tree.sync_real(&layers, path, true, None));
+        }
+        for path in &real.made {
+            out.extend(tree.sync_real(&layers, path, false, own.then_some(real.layer)));
+        }
+        out
+    }
+
+    /// Applies `real` to the other roots, one lock at a time, and tells the kernel about
+    /// what changed there and in this root (`own`).
+    fn share(&self, own: Vec<Changed>, real: &RealChange) {
+        self.forget_cached(&own);
+        for peer in self.peers.get().into_iter().flatten() {
+            let Some(peer) = peer.upgrade() else { continue };
+            let changed = {
+                let mut tree = peer.tree.write();
+                // Before looking: an update that scanned the disk earlier must scan again.
+                peer.generation.fetch_add(1, Ordering::AcqRel);
+                let changed = peer.sync(&mut tree, real, false);
+                if !changed.is_empty() {
+                    peer.version.fetch_add(1, Ordering::AcqRel);
+                }
+                changed
+            };
+            peer.forget_cached(&changed);
+        }
+    }
+
+    /// Drops what the kernel cached about `changed`: the attributes, the names and the
+    /// listings of their directories.
+    fn forget_cached(&self, changed: &[Changed]) {
+        if changed.is_empty() {
+            return;
+        }
+        let mut stale = Vec::new();
+        {
+            let inodes = self.inodes.lock();
+            let known = |key: &[u8]| -> Vec<u64> {
+                let aliases = inodes.aliases().filter(|(_, k)| k.0 == key);
+                let aliases = aliases.map(|(ino, _)| ino);
+                inodes.ino_of(key).into_iter().chain(aliases).collect()
+            };
+            for c in changed {
+                let cut = c.key.0.iter().rposition(|&b| b == b'/');
+                stale.extend(known(&c.key.0).into_iter().map(|ino| (ino, None)));
+                for ino in known(&c.key.0[..cut.unwrap_or(0)]) {
+                    stale.push((ino, None));
+                    stale.extend(c.names.iter().map(|n| (ino, Some(n.clone()))));
+                }
+            }
+        }
+        // Whoever asked may use the other path right after the answer. The wait is bounded:
+        // two operations at once, one in each directory, would otherwise wait for each other.
+        if let Some(done) = self.invalidate(stale) {
+            let _ = done.recv_timeout(INVALIDATION_WAIT);
+        }
+    }
+
+    /// Tells the kernel to forget names (`Some`) of a directory, or the attributes and
+    /// listing (`None`) of an inode. Sent from a short-lived thread: the notification needs
+    /// the parent's inode lock, which the kernel may hold while the request being answered
+    /// is in flight. The receiver ends when it is done.
+    fn invalidate(&self, stale: Vec<(u64, Option<OsString>)>) -> Option<mpsc::Receiver<()>> {
+        if stale.is_empty() {
+            return None;
+        }
+        let notifier = self.notifier.get().cloned()?;
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("mo2-vfs-inval".into())
+            .spawn(move || {
+                let _tx = tx;
+                for (ino, name) in stale {
+                    let _ = match name {
+                        Some(name) => notifier.inval_entry(INodeNo(ino), &name),
+                        None => notifier.inval_inode(INodeNo(ino), 0, 0),
+                    };
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "cannot start the cache invalidation thread");
+        }
+        Some(rx)
     }
 }
 
@@ -184,6 +320,9 @@ impl Stamp {
         ])
     }
 }
+
+/// Longest wait for the kernel to drop what it cached about the other paths of a file.
+const INVALIDATION_WAIT: Duration = Duration::from_millis(50);
 
 /// Most stamps kept; past that they are dropped (the next opens then just reread).
 const MAX_STAMPS: usize = 1 << 20;
@@ -290,6 +429,7 @@ impl Vfs {
                 passthrough_refused: AtomicBool::new(false),
                 options,
                 notifier: OnceLock::new(),
+                peers: OnceLock::new(),
             }),
         }
     }
@@ -714,7 +854,7 @@ impl Vfs {
     }
 
     fn do_create(&self, parent: u64, name: &OsStr, mode: u32, flags: i32) -> Res<(FileAttr, u64)> {
-        let (ino, origin, layers, fd) = self.mutate(parent, |tree, pid| {
+        let ((ino, origin, layers, fd), own, real) = self.mutate(parent, |tree, pid| {
             let layers = self.shared.layers();
             // The new file is served by the daemon (cached I/O). Its inode number may still
             // have passthrough files open (an unlinked file of that name, kept open), and the
@@ -739,7 +879,10 @@ impl Vfs {
             .map_err(errno)?;
             let key = fold_path(&tree.path_of(id));
             let ino = self.shared.inodes.lock().ino_for(&key);
-            Ok((ino, tree.node(id).origin.clone(), layers, fd))
+            let origin = tree.node(id).origin.clone();
+            let real = RealChange::made(tree, &layers, id);
+            let own = self.shared.sync(tree, &real, true);
+            Ok(((ino, origin, layers, fd), own, real))
         })?;
         {
             let mut modes = self.shared.io_modes.lock();
@@ -750,6 +893,7 @@ impl Vfs {
                 }
             }
         }
+        self.shared.share(own, &real);
         let attr = match self.attr_of(&layers, ino, Kind::File, &origin) {
             Ok(attr) => attr,
             Err(e) => {
@@ -763,33 +907,48 @@ impl Vfs {
     }
 
     fn do_mkdir(&self, parent: u64, name: &OsStr, mode: u32) -> Res<FileAttr> {
-        let (ino, origin, layers) = self.mutate(parent, |tree, pid| {
+        let ((ino, origin, layers), own, real) = self.mutate(parent, |tree, pid| {
             let layers = self.shared.layers();
             let id = ops::mkdir(tree, &layers, pid, name, Mode::from_raw_mode(mode & 0o7777))
                 .map_err(errno)?;
             let key = fold_path(&tree.path_of(id));
             let ino = self.shared.inodes.lock().ino_for(&key);
-            Ok((ino, tree.node(id).origin.clone(), layers))
+            let origin = tree.node(id).origin.clone();
+            let real = RealChange::made(tree, &layers, id);
+            let own = self.shared.sync(tree, &real, true);
+            Ok(((ino, origin, layers), own, real))
         })?;
+        self.shared.share(own, &real);
         self.attr_of(&layers, ino, Kind::Dir, &origin)
     }
 
     /// unlink (`dir == false`) or rmdir. Returns the entries the kernel may still cache.
     fn do_remove(&self, parent: u64, name: &OsStr, dir: bool) -> Res<Vec<(u64, OsString)>> {
-        self.mutate(parent, |tree, pid| {
-            let shown = tree.child(pid, name).map(|c| tree.node(c).name.clone());
+        let (stale, own, real) = self.mutate(parent, |tree, pid| {
+            let child = tree.child(pid, name);
+            let shown = child.map(|c| tree.node(c).name.clone());
             let layers = self.shared.layers();
+            let real = RealChange {
+                gone: child
+                    .map(|c| real_paths(tree, &layers, c))
+                    .unwrap_or_default(),
+                ..RealChange::default()
+            };
             if dir {
                 ops::rmdir(tree, &layers, pid, name)
             } else {
                 ops::unlink(tree, &layers, pid, name)
             }
             .map_err(errno)?;
-            Ok(shown
+            let own = self.shared.sync(tree, &real, true);
+            let stale = shown
                 .filter(|s| s != name)
                 .map(|s| vec![(parent, s)])
-                .unwrap_or_default())
-        })
+                .unwrap_or_default();
+            Ok((stale, own, real))
+        })?;
+        self.shared.share(own, &real);
+        Ok(stale)
     }
 
     fn do_rename(
@@ -800,19 +959,23 @@ impl Vfs {
         newname: &OsStr,
         flags: RenameFlags,
     ) -> Res<Vec<(u64, OsString)>> {
-        self.mutate(parent, |tree, pid| {
+        let (stale, own, real) = self.mutate(parent, |tree, pid| {
             let npkey = self.key_of(newparent)?;
             let npid = tree.lookup_folded(&npkey).ok_or(Errno::ENOENT)?;
             let src = tree.child(pid, name);
             let old_key = src.map(|s| fold_path(&tree.path_of(s)));
             let old_shown = src.map(|s| tree.node(s).name.clone());
-            let dest_shown = tree
-                .child(npid, newname)
-                .filter(|&d| Some(d) != src)
-                .map(|d| tree.node(d).name.clone());
+            let dest = tree.child(npid, newname).filter(|&d| Some(d) != src);
+            let dest_shown = dest.map(|d| tree.node(d).name.clone());
+            let layers = self.shared.layers();
+            let gone: Vec<PathBuf> = [src, dest]
+                .into_iter()
+                .flatten()
+                .flat_map(|n| real_paths(tree, &layers, n))
+                .collect();
             ops::rename(
                 tree,
-                &self.shared.layers(),
+                &layers,
                 pid,
                 name,
                 npid,
@@ -833,30 +996,23 @@ impl Vfs {
             if let Some(s) = dest_shown {
                 stale.push((newparent, s));
             }
-            Ok(stale)
-        })
+            let mut real = match src {
+                Some(src) => RealChange::made(tree, &layers, src),
+                None => RealChange::default(),
+            };
+            real.gone = gone;
+            let own = self.shared.sync(tree, &real, true);
+            Ok((stale, own, real))
+        })?;
+        self.shared.share(own, &real);
+        Ok(stale)
     }
 
     /// Tells the kernel to forget names whose spelling differs from the one it was asked to
-    /// remove. Sent from a short-lived thread: the notification needs the parent's inode
-    /// lock, which the kernel still holds while the request being answered is in flight.
+    /// remove.
     fn invalidate(&self, entries: Vec<(u64, OsString)>) {
-        if entries.is_empty() {
-            return;
-        }
-        let Some(notifier) = self.shared.notifier.get().cloned() else {
-            return;
-        };
-        let spawned = std::thread::Builder::new()
-            .name("mo2-vfs-inval".into())
-            .spawn(move || {
-                for (parent, name) in entries {
-                    let _ = notifier.inval_entry(INodeNo(parent), &name);
-                }
-            });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "cannot start the cache invalidation thread");
-        }
+        let stale = entries.into_iter().map(|(p, n)| (p, Some(n))).collect();
+        let _ = self.shared.invalidate(stale);
     }
 
     #[allow(clippy::too_many_arguments)]
