@@ -23,8 +23,6 @@ enum IoMode<B> {
         backing: B,
         /// The backing file.
         file: RealFile,
-        /// The backing file is open for writing too.
-        writable: bool,
         open: usize,
     },
 }
@@ -46,14 +44,14 @@ impl<B: Clone> IoModes<B> {
 
     /// Counts an open of `ino`, whose real file is `file`, and says how to answer it: with
     /// the backing (passthrough) or without one (cached). `register` runs for the first open
-    /// of an inode only, and gives the backing and whether it is writable, or nothing to
-    /// have the daemon serve the file.
+    /// of an inode only, and gives the backing, or nothing to have the daemon serve the file.
+    /// The access mode of the opens does not matter: the kernel uses the backing only to
+    /// find the real file, and opens it again with the flags of each open.
     pub fn open(
         &self,
         ino: u64,
         file: Option<RealFile>,
-        writable: bool,
-        register: impl FnOnce() -> Option<(B, RealFile, bool)>,
+        register: impl FnOnce() -> Option<(B, RealFile)>,
     ) -> Result<Option<B>, Conflict> {
         let mut modes = self.modes.lock();
         match modes.get_mut(&ino) {
@@ -64,20 +62,19 @@ impl<B: Clone> IoModes<B> {
             Some(IoMode::Passthrough {
                 backing,
                 file: backing_file,
-                writable: backing_writable,
                 open,
             }) => {
                 // The kernel needs this open to use the same backing file. Refused when
                 // the name now leads to another real file (an update while the old one
-                // is open) or when writing through a read-only backing file.
-                if file != Some(*backing_file) || (writable && !*backing_writable) {
+                // is open).
+                if file != Some(*backing_file) {
                     return Err(Conflict);
                 }
                 *open += 1;
                 Ok(Some(backing.clone()))
             }
             None => {
-                let Some((backing, file, writable)) = register() else {
+                let Some((backing, file)) = register() else {
                     modes.insert(ino, IoMode::Cached(1));
                     return Ok(None);
                 };
@@ -86,7 +83,6 @@ impl<B: Clone> IoModes<B> {
                     IoMode::Passthrough {
                         backing: backing.clone(),
                         file,
-                        writable,
                         open: 1,
                     },
                 );
@@ -144,9 +140,9 @@ mod tests {
     fn opens_share_the_backing_until_the_last_close() {
         let modes = IoModes::new();
         let id = Arc::new(());
-        let first = modes.open(INO, Some(X), false, || Some((id.clone(), X, true)));
+        let first = modes.open(INO, Some(X), || Some((id.clone(), X)));
         assert!(first.unwrap().is_some());
-        let second = modes.open(INO, Some(X), false, || panic!("registered twice"));
+        let second = modes.open(INO, Some(X), || panic!("registered twice"));
         assert!(second.unwrap().is_some());
         modes.closed(INO);
         assert_eq!(Arc::strong_count(&id), 2, "one file is still open");
@@ -158,27 +154,27 @@ mod tests {
     #[test]
     fn a_cached_inode_stays_cached_while_open() {
         let modes = IoModes::<u32>::new();
-        assert_eq!(modes.open(INO, Some(X), true, || None), Ok(None));
-        let second = modes.open(INO, Some(X), false, || panic!("must not register"));
+        assert_eq!(modes.open(INO, Some(X), || None), Ok(None));
+        let second = modes.open(INO, Some(X), || panic!("must not register"));
         assert_eq!(second, Ok(None));
         // Another real file behind the name is no problem for the daemon.
-        assert_eq!(modes.open(INO, Some(Y), false, || None), Ok(None));
+        assert_eq!(modes.open(INO, Some(Y), || None), Ok(None));
         for _ in 0..3 {
             modes.closed(INO);
         }
-        let next = modes.open(INO, Some(Y), false, || Some((5, Y, true)));
+        let next = modes.open(INO, Some(Y), || Some((5, Y)));
         assert_eq!(next, Ok(Some(5)), "the mode is chosen again");
     }
 
     #[test]
     fn another_real_file_conflicts_with_an_open_backing() {
         let modes = IoModes::new();
-        let first = modes.open(INO, Some(X), false, || Some((5, X, true)));
+        let first = modes.open(INO, Some(X), || Some((5, X)));
         assert_eq!(first, Ok(Some(5)));
-        assert_eq!(modes.open(INO, Some(Y), false, || None), Err(Conflict));
-        assert_eq!(modes.open(INO, None, false, || None), Err(Conflict));
+        assert_eq!(modes.open(INO, Some(Y), || None), Err(Conflict));
+        assert_eq!(modes.open(INO, None, || None), Err(Conflict));
         modes.closed(INO);
-        let next = modes.open(INO, Some(Y), false, || Some((6, Y, true)));
+        let next = modes.open(INO, Some(Y), || Some((6, Y)));
         assert_eq!(next, Ok(Some(6)), "a refused open is not counted");
     }
 }

@@ -472,7 +472,7 @@ impl Vfs {
             .key_of(ino)
             .cloned()
             .ok_or(Errno::ENOENT)?;
-        let (fd, layers, origin) = {
+        let fd = {
             let tree = self.shared.tree.read();
             let id = tree.lookup_folded(&key).ok_or(Errno::ENOENT)?;
             let node = tree.node(id);
@@ -481,8 +481,7 @@ impl Vfs {
             }
             let layers = self.shared.layers();
             // Editing mod and original files in place is allowed (spec 1.1): no copy-up.
-            let fd = ops::open(&layers, node, open_oflags(flags.0)).map_err(errno)?;
-            (fd, layers, node.origin.clone())
+            ops::open(&layers, node, open_oflags(flags.0)).map_err(errno)?
         };
         let stamp = fstat(&fd).ok().map(|st| Stamp::of(&st));
         let mut keep_cache = match stamp {
@@ -498,14 +497,14 @@ impl Vfs {
         let backing = self
             .shared
             .io_modes
-            .open(ino, stamp.map(|s| s.file()), writable, || {
+            .open(ino, stamp.map(|s| s.file()), || {
                 if writable
                     || !self.shared.options.try_passthrough
                     || !self.shared.passthrough.load(Ordering::Relaxed)
                 {
                     return None;
                 }
-                self.new_backing(reply, &fd, &layers, &origin, stamp)
+                self.new_backing(reply, &fd, stamp)
             })
             .map_err(|Conflict| Errno::ETXTBSY)?;
         // The kernel accepts no page cache flag with passthrough (there is no page cache).
@@ -517,38 +516,19 @@ impl Vfs {
         Ok((fh, backing, keep_cache))
     }
 
-    /// Registers a backing file for the first passthrough open of an inode. The backing file
-    /// is opened for reading and writing when the real file allows it, so that a later
-    /// writable open of the same inode (which must share it) can still be served. A refusal
-    /// by the kernel turns passthrough off until unmount.
+    /// Registers `fd` as the backing file for the first passthrough open of an inode. The
+    /// kernel opens the file behind it again for each open, with the flags of that open, so
+    /// a file opened for reading also serves a later writable open of the same inode (which
+    /// must share it). A refusal by the kernel turns passthrough off until unmount.
     fn new_backing(
         &self,
         reply: &ReplyOpen,
         fd: &OwnedFd,
-        layers: &Layers,
-        origin: &Origin,
         stamp: Option<Stamp>,
-    ) -> Option<(Arc<BackingId>, RealFile, bool)> {
+    ) -> Option<(Arc<BackingId>, RealFile)> {
         let file = stamp?.file();
-        let rw = layers.list.get(origin.layer).and_then(|layer| {
-            let rw = rustix::fs::openat(
-                &layer.dir,
-                &origin.rel,
-                OFlags::RDWR | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .ok()?;
-            // The same real file as the one just opened, or nothing.
-            let same = fstat(&rw).is_ok_and(|st| Stamp::of(&st).file() == file);
-            same.then_some(rw)
-        });
-        let writable = rw.is_some();
-        let result = match &rw {
-            Some(rw) => reply.open_backing(rw),
-            None => reply.open_backing(fd),
-        };
-        match result {
-            Ok(b) => Some((Arc::new(b), file, writable)),
+        match reply.open_backing(fd) {
+            Ok(b) => Some((Arc::new(b), file)),
             Err(e) => {
                 if self.shared.passthrough.swap(false, Ordering::Relaxed) {
                     tracing::info!(error = %e, "kernel passthrough unavailable, using pread");
