@@ -16,6 +16,7 @@
 #include "iuserinterface.h"
 #include "messagedialog.h"
 #include "modlistsortproxy.h"
+#include "modllink.h"
 #include "modrepositoryfileinfo.h"
 #include "nexusinterface.h"
 #include "nxmaccessmanager.h"
@@ -468,6 +469,24 @@ void OrganizerCore::downloadRequestedNXM(const QString& url)
   } else {
     m_DownloadManager.addNXMDownload(url);
   }
+}
+
+void OrganizerCore::downloadRequestedMODL(const QString& link)
+{
+  const auto modl = ModlLink::parse(link);
+  if (!modl) {
+    log::error("invalid modl link: {}", link);
+    reportError(tr("This download link is not valid: it must name a game and an "
+                   "https:// address.\n\n%1")
+                    .arg(link));
+    return;
+  }
+
+  // no login needed, the address is the one of the file
+  log::debug("direct download requested for game '{}': {}", modl->game, modl->url);
+  MessageDialog::showMessage(tr("Download started"), qApp->activeWindow(), false);
+  m_DownloadManager.startDownloadURLWithMeta(
+      modl->url, modl->game, modl->name, modl->modName, modl->version, modl->source);
 }
 
 void OrganizerCore::userInterfaceInitialized()
@@ -2294,8 +2313,8 @@ std::vector<Mapping> OrganizerCore::fileMapping(const QString& profileName,
   }
 
   // the order is the priority: mods, local saves, overwrite, plugins
-  auto modMappings = buildModMappings(activeMods, dataMaps,
-                                      m_Settings.paths().overwrite(), customOverwrite);
+  auto modMappings   = buildModMappings(activeMods, dataMaps,
+                                        m_Settings.paths().overwrite(), customOverwrite);
   MappingType result = std::move(modMappings.mods);
 
   if (m_CurrentProfile->localSavesEnabled()) {

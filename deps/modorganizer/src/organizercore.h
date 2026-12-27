@@ -467,6 +467,7 @@ public slots:
   void modStatusChanged(QList<unsigned int> index);
   void requestDownload(const QUrl& url, QNetworkReply* reply);
   void downloadRequestedNXM(const QString& url);
+  void downloadRequestedMODL(const QString& link);
 
   void userInterfaceInitialized();
 
