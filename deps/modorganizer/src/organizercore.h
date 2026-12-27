@@ -40,6 +40,7 @@
 #include "usvfsconnector.h"
 #else
 #include "vfsconnector.h"
+#include "vfslossreport.h"
 #endif
 
 class ModListSortProxy;
@@ -355,6 +356,10 @@ public:
   // the virtual file system of the programs started by Mod Organizer
   VfsConnector& vfs() { return *m_VFS; }
 
+  // tells the user when the virtual file system was lost; each run is a
+  // VfsLossReport::Run
+  VfsLossReport& vfsLossReport() { return m_VfsLossReport; }
+
   void updateVFSParams(MOBase::log::Levels logLevel, env::CoreDumpTypes coreDumpType,
                        const QString& coreDumpsPath, std::chrono::seconds spawnDelay,
                        QString executableBlacklist, const QStringList& skipFileSuffixes,
@@ -513,6 +518,7 @@ private:
   // tells the user about the mounts of the virtual file system that a previous run
   // left behind (VfsConnector::staleMounts())
   void showStaleMounts();
+  void showVfsLoss(const QString& reason);
 
   void updateModActiveState(int index, bool active);
   void updateModsActiveState(const QList<unsigned int>& modIndices, bool active);
@@ -602,6 +608,7 @@ private:
 
   MOBase::DelayedFileWriter m_PluginListsWriter;
   std::unique_ptr<VfsConnector> m_VFS;
+  VfsLossReport m_VfsLossReport;
 
   // refreshDirectoryStructure() was called while the virtual file system was mounted
   // (it would see the mods in the data directory); done when it is unmounted

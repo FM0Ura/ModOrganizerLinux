@@ -421,6 +421,11 @@ public:
     m_deactivated = std::move(f);
   }
 
+  void setLostCallback(std::function<void()> f) override
+  {
+    m_lostCallback = std::move(f);
+  }
+
   qint64 spawn(const VfsSpawnRequest& request) override
   {
     // the program expects the virtual file system: activate() mounted it for this
@@ -746,6 +751,7 @@ private:
     } else if (!m_lostReason.contains(why)) {
       m_lostReason += "; " + why;
     }
+    queueLostCallback();
 
     m_active      = false;
     m_watched     = 0;
@@ -980,7 +986,22 @@ private:
   {
     if (m_active && m_lostReason.isEmpty()) {
       m_lostReason = reason;
+      queueLostCallback();
     }
+  }
+
+  // in the thread of the connector, once the reason is complete (keepLeftMounted() may
+  // add to it) and unless it was taken meanwhile
+  void queueLostCallback()
+  {
+    QMetaObject::invokeMethod(
+        &m_context,
+        [this] {
+          if (m_lostCallback && !m_lostReason.isEmpty()) {
+            m_lostCallback();
+          }
+        },
+        Qt::QueuedConnection);
   }
 
   // nothing is mounted any more
@@ -1058,6 +1079,7 @@ private:
   // a deactivation callback is due (delivered once, by the first queued one that runs)
   bool m_pendingDeactivation = false;
   std::function<void()> m_deactivated;
+  std::function<void()> m_lostCallback;
 };
 
 std::unique_ptr<VfsConnector> createVfsConnector()

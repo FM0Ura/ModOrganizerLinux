@@ -1042,6 +1042,46 @@ TEST_F(VfsConnectorTest, HelperCrashWithWatchedGroupCleansUp)
   ::waitpid(pid, &status, 0);
 }
 
+// after an unlock nothing waits for the program any more: the connector says by itself
+// that the file system was lost
+TEST_F(VfsConnectorTest, LossCallsBackOnce)
+{
+  if (!requireVfs())
+    GTEST_SKIP();
+
+  Layout l;
+  const auto vfs = createVfsConnector();
+  Release release{*vfs};
+  QStringList reasons;
+  vfs->setLostCallback([&] {
+    reasons.push_back(vfs->takeLostReason());
+  });
+
+  // an unmount that was asked for is not a loss
+  vfs->updateMapping(l.mapping());
+  vfs->activate();
+  vfs->releaseIfIdle();
+  processEvents(200);
+  EXPECT_TRUE(reasons.isEmpty());
+
+  vfs->activate();
+  VfsSpawnRequest r;
+  r.argv             = {"sleep", "60"};
+  r.workingDirectory = "/";
+  const auto program = static_cast<pid_t>(vfs->spawn(r));
+  ASSERT_GT(program, 0);
+
+  const auto helper = helperPid();
+  ASSERT_GT(helper, 0);
+  ::kill(helper, SIGKILL);
+  EXPECT_TRUE(vfs->waitInactive(std::chrono::seconds(5)));
+  processEvents(200);
+  ::kill(program, SIGKILL);
+
+  ASSERT_EQ(reasons.size(), 1);
+  EXPECT_TRUE(reasons[0].contains("mo2-vfs ended")) << reasons[0].toStdString();
+}
+
 // the helper ended with its mount left behind, then an unhooked Run started a new
 // helper (spawn()): the next activation still cleans up the left mount first and, as it
 // can't be unmounted, fails instead of mounting over it
@@ -1353,6 +1393,33 @@ TEST_F(VfsConnectorTest, HungHelperWithAProgramKeepsTheMountUntilItIsGone)
   EXPECT_TRUE(vfs->isActive());
   EXPECT_EQ(readFile(m_state.path() / "count"), "2\n");
   expectCleanupAfterTheKillBeforeTheMount(m_state.path());
+}
+
+// a reason that was already taken is not told again
+TEST_F(VfsConnectorTest, TakenLossDoesNotCallBack)
+{
+  writeFile(m_state.path() / "mounts.json", R"({"roots":["/x/Data"]})");
+  fakeHelper(hungHelperScript(m_state.path()));
+  qputenv("MO2_VFS_TIMEOUT_MS", "300");
+
+  const auto vfs = createVfsConnector();
+  int called     = 0;
+  vfs->setLostCallback([&] {
+    ++called;
+  });
+
+  VfsSpawnRequest r;
+  r.argv             = {"true"};
+  r.workingDirectory = "/";
+  vfs->activate();
+  EXPECT_EQ(vfs->spawn(r), 1111);
+
+  EXPECT_THROW(vfs->checkResponsive(), std::runtime_error);  // takes it
+  processEvents(200);
+  EXPECT_EQ(called, 0);
+
+  writeFile(m_state.path() / "mounts.json", R"({"roots":[]})");
+  vfs->activate();  // ends the hung helper
 }
 
 // before a run, plugins look at paths that may be inside the mount (__MO_Saves): with a

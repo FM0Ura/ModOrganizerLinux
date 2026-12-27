@@ -103,6 +103,11 @@ public:
   // or stopped answering), once: empty when it didn't or when it was already taken
   virtual QString takeLostReason() { return {}; }
 
+  // called in the thread of the connector's object when there is a new reason for
+  // takeLostReason() that nobody took meanwhile; queued, with the same restriction as
+  // the callback above
+  virtual void setLostCallback(std::function<void()> f) { Q_UNUSED(f); }
+
   // starts a program through the helper (started if needed, without mounting) and
   // returns its pid; while mounted, its process group keeps the file system mounted;
   // throws std::runtime_error with the reason when it can't start
