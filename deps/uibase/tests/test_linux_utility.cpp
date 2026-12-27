@@ -890,6 +890,41 @@ TEST(Registry, KeepsAnsi)
   EXPECT_EQ(readIniValue(path, L"A", L"name"), u"caf\u00e9"_s);
 }
 
+// new files and files with only ASCII get the encoding the games read; the reader has
+// to find the same text again
+TEST(Registry, NewTextIsAnsi)
+{
+  QTemporaryDir dir;
+  const QString path = dir.filePath("test.ini");
+  const auto write   = [&](const wchar_t* value) {
+    return WriteRegistryValue(L"A", L"key", value, path.toStdWString().c_str());
+  };
+
+  // new file
+  EXPECT_TRUE(write(L"caf\u00e9"));
+  EXPECT_EQ(readFile(path), "[A]\r\nkey=caf\xe9\r\n");
+
+  // only ASCII
+  writeFile(path, "[A]\nkey=1\n");
+  EXPECT_TRUE(write(L"caf\u00e9"));
+  EXPECT_EQ(readFile(path), "[A]\nkey=caf\xe9\n");
+
+  // not in Windows-1252
+  writeFile(path, "[A]\nkey=1\n");
+  EXPECT_TRUE(write(L"\u65e5"));
+  EXPECT_EQ(readFile(path), "[A]\nkey=\xe6\x97\xa5\n");
+
+  // the ANSI bytes would be read as the UTF-8 of another text
+  writeFile(path, "[A]\nkey=1\n");
+  EXPECT_TRUE(write(L"\u00c3\u00a9"));
+  EXPECT_EQ(readFile(path), "[A]\nkey=\xc3\x83\xc2\xa9\n");
+
+  // a BOM says it's UTF-8
+  writeFile(path, "\xef\xbb\xbf[A]\nkey=1\n");
+  EXPECT_TRUE(write(L"caf\u00e9"));
+  EXPECT_EQ(readFile(path), "\xef\xbb\xbf[A]\nkey=caf\xc3\xa9\n");
+}
+
 TEST(Registry, RefusesBrokenEncodings)
 {
   QTemporaryDir tmp;
