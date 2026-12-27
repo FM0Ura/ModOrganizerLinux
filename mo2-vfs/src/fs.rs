@@ -1,7 +1,7 @@
 //! The `fuser::Filesystem` implementation: inode -> node -> real file.
 
 use crate::inodes::Inodes;
-use crate::io_modes::{Conflict, IoModes, RealFile};
+use crate::io_modes::{Conflict, IoModes, LATE_RELEASE, RealFile};
 use crate::layer::Layers;
 use crate::name::{Key, fold, fold_path};
 use crate::ops;
@@ -24,7 +24,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub struct VfsOptions {
@@ -190,6 +190,17 @@ struct Snap {
 }
 
 type Res<T> = Result<T, Errno>;
+
+/// The inode has passthrough files open.
+struct PassthroughOpen(u64);
+
+/// A file just created, already counted as open in `io_modes`.
+struct NewFile {
+    ino: u64,
+    origin: Origin,
+    layers: Arc<Layers>,
+    fd: OwnedFd,
+}
 
 fn errno(e: rustix::io::Errno) -> Errno {
     Errno::from_i32(e.raw_os_error())
@@ -626,7 +637,47 @@ impl Vfs {
     }
 
     fn do_create(&self, parent: u64, name: &OsStr, mode: u32, flags: i32) -> Res<(FileAttr, u64)> {
-        let (ino, origin, layers, fd) = self.mutate(parent, |tree, pid| {
+        let mut deadline = None;
+        let NewFile {
+            ino,
+            origin,
+            layers,
+            fd,
+        } = loop {
+            match self.create_counted(parent, name, mode, flags)? {
+                Ok(created) => break created,
+                Err(PassthroughOpen(ino)) => {
+                    // Open files of the old one, or a release still on its way: wait for it
+                    // with the tree unlocked.
+                    let deadline = *deadline.get_or_insert_with(|| Instant::now() + LATE_RELEASE);
+                    if !self.shared.io_modes.wait_not_passthrough(ino, deadline) {
+                        return Err(Errno::ETXTBSY);
+                    }
+                }
+            }
+        };
+        let attr = match self.attr_of(&layers, ino, Kind::File, &origin) {
+            Ok(attr) => attr,
+            Err(e) => {
+                self.shared.io_modes.closed(ino);
+                return Err(e);
+            }
+        };
+        let fh = self.shared.next_fh.fetch_add(1, Ordering::Relaxed);
+        self.shared.handles.lock().insert(fh, Arc::new(fd));
+        Ok((attr, fh))
+    }
+
+    /// Creates the file and counts it as open, or changes nothing if the inode number of
+    /// that name has passthrough files open.
+    fn create_counted(
+        &self,
+        parent: u64,
+        name: &OsStr,
+        mode: u32,
+        flags: i32,
+    ) -> Res<Result<NewFile, PassthroughOpen>> {
+        self.mutate(parent, |tree, pid| {
             let layers = self.shared.layers();
             // The new file is served by the daemon (cached I/O). Its inode number may still
             // have passthrough files open (an unlinked file of that name, kept open), and the
@@ -635,11 +686,10 @@ impl Vfs {
             // into passthrough meanwhile.
             let key = fold_path(&tree.path_of(pid).join(name));
             let known = self.shared.inodes.lock().ino_of(&key.0);
-            if let Some(ino) = known {
-                self.shared
-                    .io_modes
-                    .cached(ino)
-                    .map_err(|Conflict| Errno::ETXTBSY)?;
+            if let Some(ino) = known
+                && let Err(Conflict) = self.shared.io_modes.cached(ino)
+            {
+                return Ok(Err(PassthroughOpen(ino)));
             }
             let (id, fd) = ops::create_file(
                 tree,
@@ -667,18 +717,14 @@ impl Vfs {
                     ino
                 }
             };
-            Ok((ino, tree.node(id).origin.clone(), layers, fd))
-        })?;
-        let attr = match self.attr_of(&layers, ino, Kind::File, &origin) {
-            Ok(attr) => attr,
-            Err(e) => {
-                self.shared.io_modes.closed(ino);
-                return Err(e);
-            }
-        };
-        let fh = self.shared.next_fh.fetch_add(1, Ordering::Relaxed);
-        self.shared.handles.lock().insert(fh, Arc::new(fd));
-        Ok((attr, fh))
+            let origin = tree.node(id).origin.clone();
+            Ok(Ok(NewFile {
+                ino,
+                origin,
+                layers,
+                fd,
+            }))
+        })
     }
 
     fn do_mkdir(&self, parent: u64, name: &OsStr, mode: u32) -> Res<FileAttr> {

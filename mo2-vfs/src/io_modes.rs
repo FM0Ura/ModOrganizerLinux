@@ -4,14 +4,19 @@
 //! daemon, through the page cache) or passthrough opens that all share one backing file,
 //! never both at once (a mismatch fails the open with EIO). Counted from the open/create
 //! replies to `release`; `release` arrives after the kernel has let go of the file, so the
-//! count can only be late, and a late count at worst reuses a backing the kernel no longer
-//! holds, which it accepts.
+//! count can only be late. A late count reuses a backing the kernel no longer holds, which
+//! it accepts, or makes an open look like a conflict: nothing tells it from a file that is
+//! really open, so a conflict is only final after `LATE_RELEASE`.
 //!
 //! `B` is the backing id. It is a parameter because a real one needs CAP_SYS_ADMIN, which
 //! the tests do not have.
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// How long a conflicting open waits for a release that may be on its way.
+pub(crate) const LATE_RELEASE: Duration = Duration::from_millis(100);
 
 /// Device and inode of a real file.
 pub(crate) type RealFile = (u64, u64);
@@ -33,12 +38,15 @@ pub(crate) struct Conflict;
 
 pub(crate) struct IoModes<B> {
     modes: Mutex<HashMap<u64, IoMode<B>>>,
+    /// An inode left passthrough.
+    left_passthrough: Condvar,
 }
 
 impl<B: Clone> IoModes<B> {
     pub fn new() -> Self {
         IoModes {
             modes: Mutex::new(HashMap::new()),
+            left_passthrough: Condvar::new(),
         }
     }
 
@@ -54,45 +62,53 @@ impl<B: Clone> IoModes<B> {
         register: impl FnOnce() -> Option<(B, RealFile)>,
     ) -> Result<Option<B>, Conflict> {
         let mut modes = self.modes.lock();
-        match modes.get_mut(&ino) {
-            Some(IoMode::Cached(open)) => {
-                *open += 1;
-                Ok(None)
-            }
-            Some(IoMode::Passthrough {
-                backing,
-                file: backing_file,
-                open,
-            }) => {
-                // The kernel needs this open to use the same backing file. Refused when
-                // the name now leads to another real file (an update while the old one
-                // is open).
-                if file != Some(*backing_file) {
-                    return Err(Conflict);
-                }
-                *open += 1;
-                Ok(Some(backing.clone()))
-            }
-            None => {
-                let Some((backing, file)) = register() else {
-                    modes.insert(ino, IoMode::Cached(1));
+        let mut deadline = None;
+        loop {
+            match modes.get_mut(&ino) {
+                Some(IoMode::Cached(open)) => {
+                    *open += 1;
                     return Ok(None);
-                };
-                modes.insert(
-                    ino,
-                    IoMode::Passthrough {
-                        backing: backing.clone(),
-                        file,
-                        open: 1,
-                    },
-                );
-                Ok(Some(backing))
+                }
+                // The kernel needs this open to use the same backing file.
+                Some(IoMode::Passthrough {
+                    backing,
+                    file: backing_file,
+                    open,
+                }) if file == Some(*backing_file) => {
+                    *open += 1;
+                    return Ok(Some(backing.clone()));
+                }
+                // The name now leads to another real file (an update while the old one is
+                // open): refused, unless the old one turns out to be closed already.
+                Some(IoMode::Passthrough { .. }) => {
+                    let deadline = *deadline.get_or_insert_with(|| Instant::now() + LATE_RELEASE);
+                    if Instant::now() >= deadline {
+                        return Err(Conflict);
+                    }
+                    self.left_passthrough.wait_until(&mut modes, deadline);
+                }
+                None => {
+                    let Some((backing, file)) = register() else {
+                        modes.insert(ino, IoMode::Cached(1));
+                        return Ok(None);
+                    };
+                    modes.insert(
+                        ino,
+                        IoMode::Passthrough {
+                            backing: backing.clone(),
+                            file,
+                            open: 1,
+                        },
+                    );
+                    return Ok(Some(backing));
+                }
             }
         }
     }
 
     /// Counts an open of `ino` that the daemon will serve (a new file); undone by `closed`.
-    /// Once counted, no other open of `ino` can take it into passthrough.
+    /// Once counted, no other open of `ino` can take it into passthrough. Does not wait for
+    /// a late release: see `wait_not_passthrough`.
     pub fn cached(&self, ino: u64) -> Result<(), Conflict> {
         let mut modes = self.modes.lock();
         match modes.entry(ino).or_insert(IoMode::Cached(0)) {
@@ -102,6 +118,20 @@ impl<B: Clone> IoModes<B> {
             }
             IoMode::Passthrough { .. } => Err(Conflict),
         }
+    }
+
+    /// Waits until `ino` has no passthrough file open; false if it still has at `deadline`.
+    /// Not to be called with the tree locked: the threads that would handle the release may
+    /// all be waiting for the tree.
+    pub fn wait_not_passthrough(&self, ino: u64, deadline: Instant) -> bool {
+        let mut modes = self.modes.lock();
+        while matches!(modes.get(&ino), Some(IoMode::Passthrough { .. })) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            self.left_passthrough.wait_until(&mut modes, deadline);
+        }
+        true
     }
 
     /// One open file of `ino` less.
@@ -116,7 +146,9 @@ impl<B: Clone> IoModes<B> {
         };
         if left == 0 {
             // The last user of the backing id: dropping it closes it in the kernel.
-            modes.remove(&ino);
+            if let Some(IoMode::Passthrough { .. }) = modes.remove(&ino) {
+                self.left_passthrough.notify_all();
+            }
         }
     }
 }
@@ -193,5 +225,44 @@ mod tests {
         // The create fails: only the other file is left, and its mode holds.
         modes.closed(INO);
         assert_eq!(modes.open(INO, Some(X), || Some((5, X))), Ok(None));
+    }
+
+    /// Closes one file of `INO` after a while, as a release that comes late.
+    fn close_late(modes: &IoModes<u32>) {
+        std::thread::sleep(Duration::from_millis(5));
+        modes.closed(INO);
+    }
+
+    #[test]
+    fn a_late_release_does_not_refuse_another_real_file() {
+        let modes = IoModes::new();
+        let first = modes.open(INO, Some(X), || Some((5, X)));
+        assert_eq!(first, Ok(Some(5)));
+        std::thread::scope(|s| {
+            s.spawn(|| close_late(&modes));
+            let next = modes.open(INO, Some(Y), || Some((6, Y)));
+            assert_eq!(next, Ok(Some(6)));
+        });
+    }
+
+    #[test]
+    fn a_late_release_does_not_refuse_a_new_file() {
+        let modes = IoModes::new();
+        let first = modes.open(INO, Some(X), || Some((5, X)));
+        assert_eq!(first, Ok(Some(5)));
+        std::thread::scope(|s| {
+            s.spawn(|| close_late(&modes));
+            assert!(modes.wait_not_passthrough(INO, Instant::now() + LATE_RELEASE));
+            assert_eq!(modes.cached(INO), Ok(()));
+        });
+    }
+
+    #[test]
+    fn waiting_for_a_file_that_stays_open_ends() {
+        let modes = IoModes::new();
+        let first = modes.open(INO, Some(X), || Some((5, X)));
+        assert_eq!(first, Ok(Some(5)));
+        assert!(!modes.wait_not_passthrough(INO, Instant::now() + LATE_RELEASE));
+        assert!(modes.wait_not_passthrough(INO + 1, Instant::now()));
     }
 }
