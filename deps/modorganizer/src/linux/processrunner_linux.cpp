@@ -35,8 +35,8 @@
 //   child of this process, comes from the helper's "exited" event
 //   (exitcodes::take()).
 
+#include "../envmodule.h"
 #include "../iuserinterface.h"
-#include "hostdeps_linux.h"
 #include "../modinfo.h"
 #include "../organizercore.h"
 #include "../processrunner.h"
@@ -46,6 +46,7 @@
 #include "../spawn.h"
 #include "../virtualizedpaths.h"
 #include "exitcodes_linux.h"
+#include "hostdeps_linux.h"
 #include "protonlauncher_linux.h"
 #include "vfsbridge_linux.h"
 
@@ -53,6 +54,7 @@
 #include <QEventLoop>
 #include <QMessageBox>
 #include <QThread>
+#include <QTimer>
 
 #include <uibase/exceptions.h>
 #include <uibase/log.h>
@@ -302,18 +304,21 @@ ProcessRunner::Results ProcessRunner::run()
     // only the needed ones are looked up (each lookup is a distrobox-host-exec in a
     // container); the others count as found
     const auto missing = hostdeps::missingHostTools([&](const QString& name) {
-      const bool needed = (name == "umu-run" && needsUmu) ||
-                          (name == "fusermount3" && m_sp.hooked);
+      const bool needed =
+          (name == "umu-run" && needsUmu) || (name == "fusermount3" && m_sp.hooked);
       return needed ? hostdeps::findOnHost(name) : name;
     });
 
     if (!missing.empty()) {
-      showError(QObject::tr("Cannot start \"%1\".")
-                    .arg(launchBinary.absoluteFilePath()) +
-                "\n\n" + hostdeps::missingHostToolsMessage(missing));
+      showError(
+          QObject::tr("Cannot start \"%1\".").arg(launchBinary.absoluteFilePath()) +
+          "\n\n" + hostdeps::missingHostToolsMessage(missing));
       return Error;
     }
   }
+
+  // from the mount to the end of the wait (postRun()): a loss is told once, at the end
+  const VfsLossReport::Run vfsRun(m_core.vfsLossReport());
 
   if (m_sp.hooked) {
     // saves the profile, mounts the virtual file system, notifies the plugins, etc.;
@@ -335,11 +340,10 @@ ProcessRunner::Results ProcessRunner::run()
     if (request.argv.value(0) == "umu-run" &&
         QString::fromStdString(e.what()).contains("umu-run")) {
       // spawn_failed for argv[0]: umu-run is not in the PATH of the host
-      text += "\n\n" +
-              hostdeps::missingHostToolsMessage(
-                  hostdeps::missingHostTools([](const QString& name) {
-                    return name == "umu-run" ? QString() : name;
-                  }));
+      text += "\n\n" + hostdeps::missingHostToolsMessage(
+                           hostdeps::missingHostTools([](const QString& name) {
+                             return name == "umu-run" ? QString() : name;
+                           }));
     }
     showError(text);
     if (m_sp.hooked) {
@@ -365,22 +369,46 @@ ProcessRunner::waitForAllUSVFSProcessesWithLock(UILocker::Reasons reason)
     return ForceUnlocked;
   }
 
+  const VfsLossReport::Run vfsRun(m_core.vfsLossReport());
   auto r = Error;
 
   for (;;) {
     withLock([&](auto& ls) {
       // the programs started through mo2-vfs and the Wine servers that keep its mount
-      std::vector<HANDLE> processes;
-      for (const auto pid : m_core.vfs().runningPrograms()) {
-        processes.push_back(reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(pid)));
+      std::optional<DWORD> running;
+      for (;;) {
+        std::vector<DWORD> pids;
+        for (const auto pid : m_core.vfs().runningPrograms()) {
+          pids.push_back(static_cast<DWORD>(pid));
+        }
+
+        if (pids.empty()) {
+          r = Completed;
+          return;
+        }
+
+        // only one is waited for at a time: one that ended is listed until mo2-vfs
+        // notices, and waiting for it returns at once
+        running = env::firstRunningProcess(pids);
+        if (running) {
+          break;
+        }
+
+        QEventLoop pause;
+        QTimer::singleShot(100, &pause, &QEventLoop::quit);
+        pause.exec();
+
+        if (ls.result() == UILocker::ForceUnlocked) {
+          r = ForceUnlocked;
+          return;
+        } else if (ls.result() == UILocker::Cancelled) {
+          r = Cancelled;
+          return;
+        }
       }
 
-      if (processes.empty()) {
-        r = Completed;
-        return;
-      }
-
-      r = waitForProcesses(processes, &ls);
+      r = waitForProcesses(
+          {reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(*running))}, &ls);
 
       if (r != Completed) {
         // error, cancelled, or unlocked

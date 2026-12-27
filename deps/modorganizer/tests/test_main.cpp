@@ -34,6 +34,9 @@ std::shared_ptr<Instance> InstanceManager::currentInstance() const
   return {};
 }
 
+// test_privatetemp.cpp: the scenarios that run in a process of their own
+int privatetempChild(const char* scenario);
+
 int main(int argc, char** argv)
 {
   QCoreApplication app(argc, argv);
@@ -44,6 +47,10 @@ int main(int argc, char** argv)
   conf.maxLevel = MOBase::log::Debug;
   conf.pattern  = "%^[%Y-%m-%d %H:%M:%S.%e %L] %v%$";
   MOBase::log::createDefault(conf);
+
+  if (const char* scenario = std::getenv("MO2_PRIVATETEMP_CHILD")) {
+    std::exit(privatetempChild(scenario));
+  }
 
   testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
