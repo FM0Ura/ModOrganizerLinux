@@ -527,7 +527,7 @@ Itens menores encontrados nas revisões e adiados (listas completas nos ledgers 
 - Cache de diretórios do Wine após `update` a quente (não testado; a interface fica travada durante a execução).
 - `waitInactive` espera até 5 s após o Unlock; o destrutor do conector pode bloquear a GUI até 5 s com grupo vivo.
 - Aviso de VFS perdido só aparece no `afterRun` (execuções que o pulam avisam no próximo Run).
-- ~~Estado "não foi possível desmontar" nunca reconfere o mountinfo (refresh fica adiado até o próximo Run)~~ (resolvido na Fase 4c.2, Task 2: a cada 5 s); `reportError()` do `uibase` Linux abre modal mesmo offscreen (`run` pela linha de comando não termina após erro); no Windows, `run` sem UI perde o motivo no diálogo (mudança do `beforeRun` sem `#ifndef _WIN32`).
+- ~~Estado "não foi possível desmontar" nunca reconfere o mountinfo (refresh fica adiado até o próximo Run)~~ (resolvido na Fase 4c.2, Task 2: a cada 5 s); ~~`reportError()` do `uibase` Linux abre modal mesmo offscreen (`run` pela linha de comando não termina após erro)~~ (corrigido em 2026-12-26, branch `fix-run-error-dialog`; com tela, o diálogo continua); no Windows, `run` sem UI perde o motivo no diálogo (mudança do `beforeRun` sem `#ifndef _WIN32`).
 - Passthrough (desligado por padrão): `O_RDWR` reaberto sem necessidade, janela create-vs-open, `ETXTBSY` espúrio após release tardio, contagem de `io_modes` vaza em open interrompido.
 - Whiteouts: o caminho antigo de um rename continua mascarado até desmontar (esconde mod instalado depois); whiteouts por origem superdisfarçam quando uma fonte tem dois destinos; nunca são coletados.
 - `AsyncPipe` (fds) na espera de processos.
