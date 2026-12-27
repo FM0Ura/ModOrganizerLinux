@@ -476,6 +476,53 @@ fn kill9_then_cleanup() {
     assert_eq!(fs::read_to_string(env.p("Data/base.txt")).unwrap(), "base");
 }
 
+/// Two real helpers: the mount of the first is gone and the second mounted on the same path.
+/// Neither the first one ending nor the cleanup of its state file may touch the second.
+#[test]
+fn a_second_helper_on_the_same_path_keeps_its_mount() {
+    if !require_fuse() {
+        return;
+    }
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: as root the mount source cannot name its owner");
+        return;
+    }
+    let env = Env::new();
+    let _g = MountGuard(env.p("Data"));
+    for crash in [false, true] {
+        let mut first = Client::start(&env);
+        assert_eq!(
+            first.request(env.mount_request(&["modA"]))["event"],
+            "ready"
+        );
+        mo2_vfs::session::unmount_path(&env.p("Data")).unwrap();
+        let mut second = Client::start(&env);
+        assert_eq!(
+            second.request(env.mount_request(&["modA", "modB"]))["event"],
+            "ready"
+        );
+        if crash {
+            first.child.kill().unwrap();
+            first.child.wait().unwrap();
+            let out = env.command().arg("--cleanup").output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        } else {
+            let ev = first.request(json!({"op": "unmount"}));
+            assert_eq!(ev, json!({"event": "unmounted"}));
+        }
+        assert!(
+            is_mounted(&env.p("Data")),
+            "the mount of the second helper was taken down (crash: {crash})"
+        );
+        assert_eq!(fs::read_to_string(env.p("Data/sub/c.txt")).unwrap(), "c");
+        assert_eq!(
+            second.request(json!({"op": "unmount"})),
+            json!({"event": "unmounted"})
+        );
+        assert!(!is_mounted(&env.p("Data")));
+    }
+}
+
 #[test]
 fn cleanup_with_nothing_to_do_exits_zero() {
     let env = Env::new();

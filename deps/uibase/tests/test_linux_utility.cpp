@@ -4,9 +4,14 @@
 #include <gtest/gtest.h>
 
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <QBuffer>
 #include <QByteArray>
@@ -348,6 +353,65 @@ TEST(ShellRename, RenamesAndReportsErrno)
   EXPECT_EQ(r.message(), QString::fromStdWString(formatSystemMessage(ENOENT)));
 }
 
+// * and ? are valid in the names of files on Linux: a name that exists is that file
+// only
+TEST(ShellDelete, ExistingNameWithWildcardIsNotExpanded)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  ScopedEnv data("XDG_DATA_HOME", tmp.filePath("data"));
+
+  for (const bool recycle : {false, true}) {
+    writeFile(tmp.filePath("mods/Mod */a.txt"), "x");
+    writeFile(tmp.filePath("mods/Mod A/a.txt"), "x");
+    writeFile(tmp.filePath("mods/what?.txt"), "x");
+    writeFile(tmp.filePath("mods/whats.txt"), "x");
+
+    ASSERT_TRUE(shellDelete(
+        {tmp.filePath("mods/Mod *"), tmp.filePath("mods/what?.txt")}, recycle));
+
+    EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/Mod *")));
+    EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/what?.txt")));
+    EXPECT_TRUE(QFileInfo::exists(tmp.filePath("mods/Mod A/a.txt")));
+    EXPECT_TRUE(QFileInfo::exists(tmp.filePath("mods/whats.txt")));
+  }
+
+  // without a file of that name it is still a wildcard
+  ASSERT_TRUE(shellDelete({tmp.filePath("mods/what?.txt")}, false));
+  EXPECT_FALSE(QFileInfo::exists(tmp.filePath("mods/whats.txt")));
+}
+
+TEST(ShellMove, ExistingNameWithWildcardIsNotExpanded)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  writeFile(tmp.filePath("save *.ess"), "star");
+  writeFile(tmp.filePath("save 1.ess"), "one");
+
+  // a pair of names: the destination is a file, not a directory
+  ASSERT_TRUE(shellMove(tmp.filePath("save *.ess"), tmp.filePath("moved.ess")));
+  EXPECT_EQ(readFile(tmp.filePath("moved.ess")), "star");
+  EXPECT_EQ(readFile(tmp.filePath("save 1.ess")), "one");
+}
+
+TEST(ShellMove, ContentsOfDirectory)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  writeFile(tmp.filePath("overwrite/a.txt"), "a");
+  writeFile(tmp.filePath("overwrite/.hidden"), "h");
+  writeFile(tmp.filePath("overwrite/SKSE/b.txt"), "b");
+  writeFile(tmp.filePath("mod/SKSE/c.txt"), "c");
+
+  ASSERT_TRUE(shellMove(tmp.filePath("overwrite/*"), tmp.filePath("mod"), false));
+  EXPECT_EQ(readFile(tmp.filePath("mod/a.txt")), "a");
+  EXPECT_EQ(readFile(tmp.filePath("mod/.hidden")), "h");
+  EXPECT_EQ(readFile(tmp.filePath("mod/SKSE/b.txt")), "b");
+  EXPECT_EQ(readFile(tmp.filePath("mod/SKSE/c.txt")), "c");
+  EXPECT_TRUE(QDir(tmp.filePath("overwrite"))
+                  .isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+}
+
 // --- INI files (WritePrivateProfileString) ---------------------------------------
 
 TEST(Registry, WritesIni)
@@ -407,6 +471,94 @@ TEST(Registry, FailsWithoutDirectory)
   errno = 0;
   EXPECT_FALSE(WriteRegistryValue(L"A", L"b", L"c", wpath.c_str()));
   EXPECT_EQ(errno, ENOENT);
+}
+
+// a write that fails halfway (disk full, here the limit of the size of a file) must not
+// lose what the file had
+TEST(Registry, FailedWriteKeepsTheFile)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("big.ini");
+  const auto wpath   = path.toStdWString();
+
+  const QByteArray content = "[A]\r\nkey=old\r\n; " + QByteArray(8000, 'x') + "\r\n";
+  writeFile(path, content);
+
+  struct rlimit old;
+  ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &old), 0);
+  auto* oldHandler     = std::signal(SIGXFSZ, SIG_IGN);
+  struct rlimit limit  = old;
+  limit.rlim_cur       = 4096;
+  const bool limited   = ::setrlimit(RLIMIT_FSIZE, &limit) == 0;
+  errno                = 0;
+  const bool written   = WriteRegistryValue(L"A", L"key", L"new", wpath.c_str());
+  const int writeErrno = errno;
+  ::setrlimit(RLIMIT_FSIZE, &old);
+  std::signal(SIGXFSZ, oldHandler);
+
+  ASSERT_TRUE(limited);
+  EXPECT_FALSE(written);
+  EXPECT_EQ(writeErrno, EFBIG);
+  EXPECT_TRUE(readFile(path) == content) << readFile(path).size() << " bytes left";
+
+  // nothing else is left behind
+  EXPECT_EQ(QDir(tmp.path()).entryList(QDir::Files | QDir::Hidden),
+            QStringList{"big.ini"});
+}
+
+TEST(Registry, KeepsPermissionsAndLinks)
+{
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("real/file.ini");
+  const QString link = tmp.filePath("link.ini");
+  const QString hard = tmp.filePath("hard.ini");
+
+  writeFile(path, "[A]\nkey=1\n");
+  ASSERT_EQ(::chmod(qPrintable(path), 0640), 0);
+  ASSERT_EQ(::symlink("real/file.ini", qPrintable(link)), 0);
+
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"2", link.toStdWString().c_str()));
+  EXPECT_TRUE(QFileInfo(link).isSymLink());
+  EXPECT_EQ(readFile(path), "[A]\nkey=2\n");
+
+  struct stat st;
+  ASSERT_EQ(::stat(qPrintable(path), &st), 0);
+  EXPECT_EQ(st.st_mode & 07777, 0640u);
+
+  // both names keep showing the same file
+  ASSERT_EQ(::link(qPrintable(path), qPrintable(hard)), 0);
+  ASSERT_TRUE(WriteRegistryValue(L"A", L"key", L"3", path.toStdWString().c_str()));
+  EXPECT_EQ(readFile(hard), "[A]\nkey=3\n");
+}
+
+TEST(Registry, ReadOnlyFileAndDirectory)
+{
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root ignores the permissions";
+  }
+
+  QTemporaryDir tmp;
+  ASSERT_TRUE(tmp.isValid());
+  const QString path = tmp.filePath("dir/file.ini");
+  const QString dir  = tmp.filePath("dir");
+  const auto wpath   = path.toStdWString();
+  writeFile(path, "[A]\nkey=1\n");
+
+  // a read-only file is refused, although its directory would allow replacing it
+  ASSERT_EQ(::chmod(qPrintable(path), 0444), 0);
+  errno = 0;
+  EXPECT_FALSE(WriteRegistryValue(L"A", L"key", L"2", wpath.c_str()));
+  EXPECT_EQ(errno, EACCES);
+  EXPECT_EQ(readFile(path), "[A]\nkey=1\n");
+
+  // a writable file in a read-only directory can only be written in place
+  ASSERT_EQ(::chmod(qPrintable(path), 0644), 0);
+  ASSERT_EQ(::chmod(qPrintable(dir), 0555), 0);
+  EXPECT_TRUE(WriteRegistryValue(L"A", L"key", L"3", wpath.c_str()));
+  ASSERT_EQ(::chmod(qPrintable(dir), 0755), 0);
+  EXPECT_EQ(readFile(path), "[A]\nkey=3\n");
 }
 
 // --- PE version resources --------------------------------------------------------
@@ -591,9 +743,10 @@ void patchPngSize(QByteArray& pe, int index, std::uint32_t size)
 // size of the `i`-th ICONDIRENTRY of an .ico
 std::uint32_t icoEntrySize(const QByteArray& ico, int i)
 {
-  const auto* p = reinterpret_cast<const unsigned char*>(ico.constData()) + 6 + 16 * i + 8;
-  return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) |
-         (std::uint32_t(p[3]) << 24);
+  const auto* p =
+      reinterpret_cast<const unsigned char*>(ico.constData()) + 6 + 16 * i + 8;
+  return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+         (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
 }
 
 }  // namespace
