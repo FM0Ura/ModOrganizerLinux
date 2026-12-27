@@ -37,6 +37,7 @@
 #include <QMetaObject>
 #include <QProcess>
 #include <QTimer>
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -296,6 +297,42 @@ public:
 
     // the next spawn() is the program of this mount
     m_mountedForSpawn = true;
+  }
+
+  void checkResponsive() override
+  {
+    if (m_active) {
+      try {
+        // send() handles a helper that doesn't answer (helperLost())
+        send(QJsonObject{{"op", "status"}},
+             std::min<std::chrono::milliseconds>(vfsMountTimeout(), 10s));
+        return;
+      } catch (const std::exception& e) {
+        // the caller tells the user: not told again after the next run
+        const auto why = takeLostReason();
+        throw std::runtime_error(why.isEmpty() ? std::string(e.what())
+                                               : why.toStdString());
+      }
+    }
+
+    // a helper known to have stopped answering that still runs: its mount hangs until
+    // it is gone (one that ended leaves a mount that fails at once, which activate()
+    // cleans up)
+    if (m_leftMounted.isEmpty() || !m_client || m_client->running() ||
+        m_client->exited()) {
+      return;
+    }
+
+    const auto mounted = mountedRoots();
+    for (const auto& root : m_leftMounted) {
+      if (!mounted || mounted->contains(root)) {
+        throw std::runtime_error(
+            "mo2-vfs stopped answering and the virtual file system is still mounted "
+            "on " +
+            m_leftMounted.join(", ").toStdString() +
+            "; close the programs that use it and run fusermount3 -uz on it");
+      }
+    }
   }
 
   void watchProcessGroup(qint64 pgid) override
