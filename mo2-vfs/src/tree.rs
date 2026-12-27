@@ -56,19 +56,43 @@ pub struct Whiteouts {
     pub origins: BTreeSet<(Place, Key)>,
 }
 
-impl Whiteouts {
-    /// The hidden paths whose set of layers matches. The set is shared by the paths hidden
-    /// between two updates, so it is only tested when it changes.
-    fn select_paths(&self, matches: impl Fn(&Places) -> bool) -> impl Iterator<Item = &Key> {
-        let mut last: Option<(&Arc<Places>, bool)> = None;
-        self.paths.iter().filter_map(move |(key, sources)| {
-            let ok = match last {
-                Some((s, ok)) if Arc::ptr_eq(s, sources) => ok,
-                _ => matches(sources),
-            };
-            last = Some((sources, ok));
-            ok.then_some(key)
-        })
+/// The whiteouts sorted out for one build: the sets are compared with the mounted layers
+/// once, not for each layer.
+struct Hidden<'a> {
+    /// Paths hidden in every mounted layer.
+    all: Vec<&'a Key>,
+    /// The other paths, by the places they hide.
+    some: Vec<(&'a Places, Vec<&'a Key>)>,
+    origins: &'a BTreeSet<(Place, Key)>,
+}
+
+impl<'a> Hidden<'a> {
+    fn new(whiteouts: &'a Whiteouts, mounted: &Places) -> Hidden<'a> {
+        // The paths hidden between two updates share their sets.
+        let mut sets: HashMap<*const Places, (&Places, Vec<&Key>)> = HashMap::new();
+        for (key, places) in &whiteouts.paths {
+            let set = sets.entry(Arc::as_ptr(places));
+            set.or_insert((places, Vec::new())).1.push(key);
+        }
+        let (all, some): (Vec<_>, Vec<_>) =
+            sets.into_values().partition(|(p, _)| mounted.is_subset(p));
+        Hidden {
+            all: all.into_iter().flat_map(|(_, keys)| keys).collect(),
+            some,
+            origins: &whiteouts.origins,
+        }
+    }
+
+    /// The paths to leave out of the scan of the layer at `place` (`all` is taken out of
+    /// the finished tree instead).
+    fn at(&self, place: &Place) -> HashSet<&'a [u8]> {
+        let origins = self.origins.iter().filter(|(p, _)| p == place);
+        let some = self.some.iter().filter(|(p, _)| p.contains(place));
+        origins
+            .map(|(_, key)| key)
+            .chain(some.flat_map(|(_, keys)| keys.iter().copied()))
+            .map(|key| key.0.as_slice())
+            .collect()
     }
 }
 
@@ -115,17 +139,18 @@ impl Tree {
     ) -> Tree {
         let mut b = Builder::new();
         let list = &layers.list;
+        let hidden = Hidden::new(whiteouts, &layers.places);
         let workers = workers.clamp(1, list.len().max(1));
         if workers == 1 {
             for layer in list {
-                b.add_layer(layer, scan_layer(layer, &layers.places, skip, whiteouts));
+                b.add_layer(layer, scan_layer(layer, skip, &hidden));
             }
         } else {
             let next = AtomicUsize::new(0);
             std::thread::scope(|s| {
                 let (tx, rx) = mpsc::channel::<(usize, Scan)>();
                 for _ in 0..workers {
-                    let (tx, next) = (tx.clone(), &next);
+                    let (tx, next, hidden) = (tx.clone(), &next, &hidden);
                     s.spawn(move || {
                         loop {
                             let k = next.fetch_add(1, Ordering::Relaxed);
@@ -137,10 +162,7 @@ impl Tree {
                                 None => k,
                             };
                             let Some(layer) = list.get(i) else { break };
-                            if tx
-                                .send((i, scan_layer(layer, &layers.places, skip, whiteouts)))
-                                .is_err()
-                            {
+                            if tx.send((i, scan_layer(layer, skip, hidden))).is_err() {
                                 break;
                             }
                         }
@@ -163,7 +185,7 @@ impl Tree {
             nodes: b.finish(workers),
             whiteouts: whiteouts.clone(),
         };
-        for key in whiteouts.select_paths(|hidden| layers.places.is_subset(hidden)) {
+        for key in hidden.all {
             if let Some(id) = tree.lookup_key(key) {
                 tree.remove(id);
             }
@@ -643,20 +665,10 @@ fn target_components(layer: &Layer) -> Vec<&OsStr> {
 
 /// Reads one layer from the disk. Touches nothing shared, so layers can be scanned in
 /// parallel; the merge (`Builder::add_layer`) then happens in priority order.
-fn scan_layer(layer: &Layer, mounted: &Places, skip: &Skip, whiteouts: &Whiteouts) -> Scan {
+fn scan_layer(layer: &Layer, skip: &Skip, hidden: &Hidden) -> Scan {
     let place = layer.place();
     // Folded virtual paths hidden for this layer.
-    let hidden: HashSet<&[u8]> = whiteouts
-        .origins
-        .iter()
-        .filter(|(hidden, _)| *hidden == place)
-        .map(|(_, key)| key.0.as_slice())
-        .chain(
-            whiteouts
-                .select_paths(|hidden| hidden.contains(&place) && !mounted.is_subset(hidden))
-                .map(|key| key.0.as_slice()),
-        )
-        .collect();
+    let hidden = hidden.at(&place);
     let target = place.1.clone();
     if let Some(file) = &layer.file {
         if target.0.is_empty() || hidden.contains(target.0.as_slice()) {
