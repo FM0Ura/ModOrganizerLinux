@@ -19,6 +19,7 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
 
 #include <uibase/errorcodes.h>
@@ -405,6 +406,183 @@ TEST(ShellMove, ContentsOfDirectory)
   EXPECT_EQ(readFile(tmp.filePath("mod/SKSE/c.txt")), "c");
   EXPECT_TRUE(QDir(tmp.filePath("overwrite"))
                   .isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+}
+
+// --- links (shell::Open(QUrl) and SetUrlHandler()) --------------------------------
+
+namespace
+{
+
+// fake programs in a PATH of their own, before the real one: each writes its name and
+// its arguments, one per line, to <program>.args
+class ShellOpenUrl : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    ASSERT_TRUE(m_tmp.isValid());
+    writeProgram("bin/xdg-open");
+    m_path.emplace("PATH", m_tmp.filePath("bin") + ":" + qEnvironmentVariable("PATH"));
+    // the tests may run in a distrobox
+    m_container.emplace("CONTAINER_ID", "");
+  }
+
+  void TearDown() override { shell::SetUrlHandler(""); }
+
+  void writeProgram(const QString& name, const QByteArray& last = "")
+  {
+    const QString path = m_tmp.filePath(name);
+    writeFile(path, "#!/bin/sh\n"
+                    "printf '%s\\n' \"$@\" > \"$0.tmp\"\n"
+                    "mv \"$0.tmp\" \"$0.args\"\n" +
+                        last);
+    ASSERT_TRUE(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner |
+                                                QFile::ExeOwner));
+  }
+
+  // the arguments the program was started with (it is detached: waits for them)
+  QStringList args(const QString& name) const
+  {
+    const QString path = m_tmp.filePath(name + ".args");
+    for (int i = 0; i < 500 && !QFile::exists(path); ++i) {
+      QThread::msleep(10);
+    }
+    if (!QFile::exists(path)) {
+      return {"(not started)"};
+    }
+    auto lines = QString::fromUtf8(readFile(path)).split('\n');
+    lines.removeLast();
+    return lines;
+  }
+
+  bool started(const QString& name) const
+  {
+    return QFile::exists(m_tmp.filePath(name + ".args"));
+  }
+
+  QTemporaryDir m_tmp;
+  std::optional<ScopedEnv> m_path, m_container;
+};
+
+}  // namespace
+
+TEST_F(ShellOpenUrl, SystemHandlerWithoutCommand)
+{
+  shell::SetUrlHandler("");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com/a?b=c")).success());
+  EXPECT_EQ(args("bin/xdg-open"), QStringList{"https://example.com/a?b=c"});
+}
+
+TEST_F(ShellOpenUrl, CustomCommand)
+{
+  writeProgram("my browser/run");
+  shell::SetUrlHandler("\"" + m_tmp.filePath("my browser/run") +
+                       "\" --new-window \"%1\" --app=%1 100%%");
+
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com/a%20b?c=%1&d=%%")).success());
+
+  // the placeholders in the url itself are not replaced
+  const auto url =
+      QUrl("https://example.com/a%20b?c=%1&d=%%").toString(QUrl::FullyEncoded);
+  EXPECT_EQ(args("my browser/run"),
+            (QStringList{"--new-window", url, "--app=" + url, "100%"}));
+  EXPECT_FALSE(started("bin/xdg-open"));
+}
+
+TEST_F(ShellOpenUrl, UrlIsOneArgument)
+{
+  writeProgram("bin/browser");
+  shell::SetUrlHandler("browser %1");
+
+  const QString mark = m_tmp.filePath("mark");
+  const QUrl url("https://example.com/\" --evil \"; touch " + mark + "; $(touch " +
+                 mark + ") `touch " + mark + "`");
+  EXPECT_TRUE(shell::Open(url).success());
+
+  EXPECT_EQ(args("bin/browser"), QStringList{url.toString(QUrl::FullyEncoded)});
+  EXPECT_FALSE(QFile::exists(mark));
+}
+
+TEST_F(ShellOpenUrl, UrlIsNeverAnOption)
+{
+  writeProgram("bin/browser");
+  shell::SetUrlHandler("browser %1");
+
+  auto r = shell::Open(QUrl("--load-extension=/tmp/evil"));
+  EXPECT_FALSE(r.success());
+  EXPECT_EQ(r.error(), static_cast<DWORD>(EINVAL));
+  EXPECT_FALSE(started("bin/browser"));
+}
+
+// like on Windows, the command runs as it is, without the url
+TEST_F(ShellOpenUrl, CommandWithoutPlaceholder)
+{
+  writeProgram("bin/browser");
+  shell::SetUrlHandler("browser --new-window");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com")).success());
+  EXPECT_EQ(args("bin/browser"), QStringList{"--new-window"});
+}
+
+// like on Windows, there is no fallback to the system handler
+TEST_F(ShellOpenUrl, InvalidCommandFails)
+{
+  writeFile(m_tmp.filePath("not-executable"), "");
+
+  const std::pair<QString, int> commands[] = {
+      {"mo2-no-such-browser \"%1\"", ENOENT},
+      {m_tmp.filePath("missing") + " \"%1\"", ENOENT},
+      {m_tmp.filePath("not-executable") + " \"%1\"", EACCES},
+      {"%1", ENOENT},
+      {"  ", EINVAL},
+  };
+
+  for (const auto& [command, error] : commands) {
+    shell::SetUrlHandler(command);
+    auto r = shell::Open(QUrl("https://example.com"));
+    EXPECT_FALSE(r.success()) << command.toStdString();
+    EXPECT_EQ(r.error(), static_cast<DWORD>(error)) << command.toStdString();
+  }
+
+  EXPECT_FALSE(started("bin/xdg-open"));
+}
+
+TEST_F(ShellOpenUrl, FilesKeepTheSystemHandler)
+{
+  writeProgram("bin/browser");
+  writeFile(m_tmp.filePath("file.txt"), "");
+  shell::SetUrlHandler("browser %1");
+  EXPECT_TRUE(shell::Open(m_tmp.filePath("file.txt")).success());
+  EXPECT_EQ(args("bin/xdg-open"),
+            QStringList{QUrl::fromLocalFile(m_tmp.filePath("file.txt")).toString()});
+  EXPECT_FALSE(started("bin/browser"));
+}
+
+// in a distrobox the browser is a program of the host, like xdg-open
+TEST_F(ShellOpenUrl, CustomCommandRunsOnTheHostOfADistrobox)
+{
+  const ScopedEnv container("CONTAINER_ID", "box");
+  // the first call asks whether the host has the browser, the second starts it
+  writeProgram("bin/distrobox-host-exec",
+               "[ \"$1\" != sh ] || mv \"$0.args\" \"$0.check\"\n"
+               "[ \"$5\" != missing ]\n");
+
+  shell::SetUrlHandler("firefox --new-tab \"%1\"");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com")).success());
+  EXPECT_EQ(args("bin/distrobox-host-exec"),
+            (QStringList{"firefox", "--new-tab", "https://example.com"}));
+  EXPECT_TRUE(QFile::remove(m_tmp.filePath("bin/distrobox-host-exec.args")));
+
+  shell::SetUrlHandler("missing \"%1\"");
+  auto r = shell::Open(QUrl("https://example.com"));
+  EXPECT_FALSE(r.success());
+  EXPECT_EQ(r.error(), static_cast<DWORD>(ENOENT));
+  EXPECT_FALSE(started("bin/distrobox-host-exec"));
+
+  // a command that already goes to the host is not sent there twice
+  shell::SetUrlHandler("distrobox-host-exec firefox %1");
+  EXPECT_TRUE(shell::Open(QUrl("https://example.com")).success());
+  EXPECT_EQ(args("bin/distrobox-host-exec"),
+            (QStringList{"firefox", "https://example.com"}));
 }
 
 // --- INI files (WritePrivateProfileString) ---------------------------------------
