@@ -24,7 +24,7 @@ pyyaml = "^6.0.3"
 mobase-stubs = "^2.5.2"
 pyright = "^1.1.414"
 ruff = "^0.17.5"
-types-psutil = "^7.2.2.20261111"
+types-psutil = "^7.2.2.20261223"
 poethepoet = "^0.49.0"
 
 [build-system]
